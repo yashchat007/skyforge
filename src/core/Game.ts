@@ -70,7 +70,6 @@ export class Game {
       this.lastTime = now;
       if (frameDt > maxFrameDt) frameDt = maxFrameDt;
 
-      this.input.beginFrame();
       this.camera.updateFromInput(this.input);
 
       this.accumulator += frameDt;
@@ -93,6 +92,7 @@ export class Game {
       this.hud.update(frameDt, this.player);
 
       this.renderer.render(this.scene, this.camera.camera);
+      this.input.endFrame(steps);
     };
     this.rafId = requestAnimationFrame(loop);
   }

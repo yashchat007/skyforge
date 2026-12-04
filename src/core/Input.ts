@@ -53,10 +53,11 @@ export class Input {
     this.mouseDelta.y += e.movementY;
   };
 
-  beginFrame(): void {
-    this.pressed.clear();
-    this.mouseDelta.x = 0;
-    this.mouseDelta.y = 0;
+  /** Clear latched key presses after the sim consumed at least one fixed step. */
+  endFrame(fixedStepsRan: number): void {
+    if (fixedStepsRan > 0) {
+      this.pressed.clear();
+    }
   }
 
   isDown(code: string): boolean {

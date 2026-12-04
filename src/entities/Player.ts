@@ -22,6 +22,8 @@ export class Player {
   readonly velocity = new THREE.Vector3();
 
   private readonly prevPhysicsPosition = new THREE.Vector3();
+  private prevPhysicsYaw = 0;
+  private renderYaw = 0;
   private readonly facingYaw = { current: 0, target: 0 };
   private dodgeTimeLeft = 0;
   private dodgeCooldownLeft = 0;
@@ -93,6 +95,8 @@ export class Player {
     this.syncFromBody();
     this.prevPhysicsPosition.copy(this.physicsPosition);
     this.renderPosition.copy(this.physicsPosition);
+    this.prevPhysicsYaw = this.facingYaw.current;
+    this.renderYaw = this.facingYaw.current;
   }
 
   getState(): PlayerMovementState {
@@ -124,6 +128,7 @@ export class Player {
 
   savePrevPhysicsState(): void {
     this.prevPhysicsPosition.copy(this.physicsPosition);
+    this.prevPhysicsYaw = this.facingYaw.current;
   }
 
   interpolateRender(alpha: number): void {
@@ -132,8 +137,13 @@ export class Player {
       this.physicsPosition,
       alpha,
     );
+    this.renderYaw = lerpAngle(
+      this.prevPhysicsYaw,
+      this.facingYaw.current,
+      alpha,
+    );
     this.group.position.copy(this.renderPosition);
-    this.group.rotation.y = this.facingYaw.current;
+    this.group.rotation.y = this.renderYaw;
   }
 
   fixedUpdate(dt: number, input: Input, cameraYaw: number): void {
