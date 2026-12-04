@@ -73,7 +73,7 @@ export class Repulsor {
     this.shotDir.normalize();
 
     const speed = r.projectile.speed;
-    const spawned = this.projectiles.spawn(
+    const spawned = this.projectiles.spawnPlayer(
       this.muzzle,
       this.shotDir,
       speed,
@@ -101,22 +101,31 @@ export class Repulsor {
       y: direction.y * inv,
       z: direction.z * inv,
     };
-    const hit = this.physics.world.castRay(
+    const hits: RAPIER.RayColliderIntersection[] = [];
+    this.physics.world.intersectionsWithRay(
       this.ray,
       r.aimMaxDistance,
       true,
-      undefined,
-      undefined,
-      this.player.collider,
-      this.player.body,
+      (intersect) => {
+        hits.push(intersect);
+        return true;
+      },
     );
-    if (hit) {
-      const p = this.ray.pointAt(hit.timeOfImpact);
+    hits.sort((a, b) => a.timeOfImpact - b.timeOfImpact);
+    const picked = hits.find(
+      (hit) => hit.collider.handle !== this.player.collider.handle,
+    );
+    const pickedToi = picked?.timeOfImpact ?? null;
+    if (pickedToi !== null) {
+      const p = this.ray.pointAt(pickedToi);
       return this.aimPoint.set(p.x, p.y, p.z);
     }
     return this.aimPoint
       .copy(origin)
-      .addScaledVector(direction, r.aimMaxDistance);
+      .addScaledVector(
+        this.rayDir.set(this.ray.dir.x, this.ray.dir.y, this.ray.dir.z),
+        r.aimMaxDistance,
+      );
   }
 
   getCooldownLeft(): number {

@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import RAPIER, { CharacterCollision } from '@dimforge/rapier3d-compat';
 import { config } from '../config';
+import { Health } from '../combat/Health';
+import type { ProjectileHit } from '../combat/Projectile';
+import type { HitListener } from '../combat/HitRegistry';
 import type { Physics } from '../physics/Physics';
+
+const pl = config.playerLife;
 
 const pCfg = config.player;
 const f = config.flight;
@@ -22,7 +27,7 @@ export interface PlayerSnapshot {
   yaw: number;
 }
 
-export class Player {
+export class Player implements HitListener {
   readonly group = new THREE.Group();
   readonly physicsPosition = new THREE.Vector3();
   readonly renderPosition = new THREE.Vector3();
@@ -59,6 +64,13 @@ export class Player {
   private readonly collisionScratch = new CharacterCollision();
   private simTime = 0;
   private groundedFlag = false;
+
+  private readonly health: Health;
+  private timeSinceDamage = pl.damageRegenDelay + 1;
+  private hitVignetteTimer = 0;
+  private suitOperational = true;
+  private deathFallMode = false;
+  private onDeathCallback: (() => void) | null = null;
 
   constructor(physics: Physics, scene: THREE.Scene) {
     const capGeo = new THREE.CapsuleGeometry(
@@ -126,6 +138,85 @@ export class Player {
     this.renderPosition.copy(this.physicsPosition);
     this.prevPhysicsYaw = this.facingYaw;
     this.renderYaw = this.facingYaw;
+
+    this.health = new Health(pl.maxHp, () => {
+      this.onDeathCallback?.();
+    });
+  }
+
+  setDeathHandler(handler: () => void): void {
+    this.onDeathCallback = handler;
+  }
+
+  getHp(): number {
+    return this.health.hp;
+  }
+
+  getMaxHp(): number {
+    return this.health.maxHp;
+  }
+
+  isSuitOperational(): boolean {
+    return this.suitOperational;
+  }
+
+  getHitVignette(): number {
+    return Math.max(0, this.hitVignetteTimer / pl.vignetteDuration);
+  }
+
+  isInvulnerable(): boolean {
+    return this.dodgeHudTimer > 0;
+  }
+
+  onProjectileHit(hit: ProjectileHit): void {
+    if (hit.faction !== 'enemy') return;
+    if (!this.suitOperational || this.isInvulnerable()) return;
+    this.applyEnemyHit(pl.enemyShotDamage, hit.direction);
+  }
+
+  applyEnemyHit(damage: number, direction: THREE.Vector3): void {
+    this.timeSinceDamage = 0;
+    this.hitVignetteTimer = pl.vignetteDuration;
+    this.health.takeDamage(damage);
+    const knock = direction.clone().normalize().multiplyScalar(pl.hitKnockback);
+    this.velocity.add(knock);
+    this.impactShake = Math.max(this.impactShake, pl.hitShake);
+  }
+
+  enterDeathFall(): void {
+    this.suitOperational = false;
+    this.deathFallMode = true;
+    this.hoverActive = false;
+    this.boostRamp = 0;
+    this.thrustMagnitude = 0;
+  }
+
+  respawnAtStart(): void {
+    this.deathFallMode = false;
+    this.suitOperational = true;
+    this.health.reset();
+    this.timeSinceDamage = pl.damageRegenDelay + 1;
+    this.velocity.set(0, 0, 0);
+    this.targetAltitude = pCfg.startPosition.y;
+    this.body.setTranslation(
+      {
+        x: pCfg.startPosition.x,
+        y: pCfg.startPosition.y,
+        z: pCfg.startPosition.z,
+      },
+      true,
+    );
+    this.syncFromBody();
+    this.prevPhysicsPosition.copy(this.physicsPosition);
+    this.renderPosition.copy(this.physicsPosition);
+    this.group.position.copy(this.renderPosition);
+  }
+
+  fixedUpdateDeathFall(dt: number): void {
+    if (!this.deathFallMode) return;
+    this.velocity.y += gY * dt;
+    this.integrateMotion(dt, () => {});
+    this.syncFromBody();
   }
 
   getState(): PlayerMovementState {
@@ -282,7 +373,16 @@ export class Player {
   }
 
   fixedUpdate(dt: number, input: PlayerInput, cameraYaw: number): void {
+    if (!this.suitOperational) return;
     this.simTime += dt;
+    this.timeSinceDamage += dt;
+    if (pl.hpRegenPerSecond > 0 && this.timeSinceDamage >= pl.damageRegenDelay) {
+      const heal = pl.hpRegenPerSecond * dt;
+      this.health.hp = Math.min(this.health.maxHp, this.health.hp + heal);
+    }
+    if (this.hitVignetteTimer > 0) {
+      this.hitVignetteTimer = Math.max(0, this.hitVignetteTimer - dt);
+    }
     this.groundedFlag = false;
     this.prevVelocity.copy(this.velocity);
 
@@ -326,7 +426,7 @@ export class Player {
     ) {
       this.applyDodgeImpulse(input, cameraYaw);
       this.dodgeCooldownLeft = f.dodge.cooldown;
-      this.dodgeHudTimer = 0.18;
+      this.dodgeHudTimer = pl.dodgeIFrameDuration;
     }
 
     const cutThrust = input.isDown(keys.descend);
@@ -365,7 +465,12 @@ export class Player {
     this.clampToArenaBounds();
   }
 
-  /** Test helper: teleport and reset velocity. */
+  // --- Headless / verification hooks (not used in production gameplay) ---
+
+  setDodgeIFramesForTest(duration = pl.dodgeIFrameDuration): void {
+    this.dodgeHudTimer = duration;
+  }
+
   setTestState(
     x: number,
     y: number,

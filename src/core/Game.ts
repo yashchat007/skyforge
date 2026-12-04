@@ -3,15 +3,19 @@ import { config } from '../config';
 import { DebugHud } from '../debug/DebugHud';
 import { FollowCamera } from '../camera/FollowCamera';
 import { Player } from '../entities/Player';
-import { TargetDummyManager } from '../entities/TargetDummy';
+import { DroneManager } from '../entities/DroneManager';
 import { Physics } from '../physics/Physics';
 import { Arena } from '../world/Arena';
 import { Input } from './Input';
 import { HitRegistry } from '../combat/HitRegistry';
+import { ColliderFactionMap } from '../combat/ColliderFaction';
 import { ProjectilePool } from '../combat/Projectile';
 import { Repulsor } from '../combat/Repulsor';
 import { ImpactFx } from '../fx/ImpactFx';
 import { Crosshair } from '../ui/Crosshair';
+import { HealthBar } from '../ui/HealthBar';
+import { SuitDownOverlay } from '../ui/SuitDownOverlay';
+import { PlayerLifecycle } from '../game/PlayerLifecycle';
 
 const fixedDt = 1 / config.physics.fixedHz;
 const maxFrameDt = config.physics.maxFrameDt;
@@ -26,11 +30,15 @@ export class Game {
   private readonly hud: DebugHud;
   private readonly arena: Arena;
   private readonly registry: HitRegistry;
+  private readonly factions: ColliderFactionMap;
   private readonly impactFx: ImpactFx;
   private readonly projectiles: ProjectilePool;
   private readonly repulsor: Repulsor;
-  private readonly dummies: TargetDummyManager;
+  private readonly drones: DroneManager;
   private readonly crosshair: Crosshair;
+  private readonly healthBar: HealthBar;
+  private readonly suitDown: SuitDownOverlay;
+  private readonly lifecycle: PlayerLifecycle;
   private accumulator = 0;
   private lastTime = 0;
   private running = false;
@@ -55,20 +63,27 @@ export class Game {
     this.scene = new THREE.Scene();
     this.physics = new Physics();
     this.registry = new HitRegistry();
+    this.factions = new ColliderFactionMap();
     this.input = new Input(this.canvas);
     this.arena = new Arena(this.scene, this.physics);
     this.player = new Player(this.physics, this.scene);
-    this.dummies = new TargetDummyManager(
-      this.scene,
-      this.physics,
-      this.registry,
-    );
+    this.factions.register(this.player.collider, 'player');
+    this.registry.register(this.player.collider, this.player);
+
     this.impactFx = new ImpactFx(this.scene);
     this.projectiles = new ProjectilePool(
       this.scene,
       this.physics,
       this.registry,
       this.impactFx,
+      this.factions,
+    );
+    this.drones = new DroneManager(
+      this.scene,
+      this.physics,
+      this.registry,
+      this.factions,
+      this.projectiles,
     );
     this.camera = new FollowCamera(
       this.canvas.clientWidth / Math.max(1, this.canvas.clientHeight),
@@ -79,7 +94,17 @@ export class Game {
       this.physics,
       this.projectiles,
     );
-    this.hud = new DebugHud(this.repulsor, this.dummies);
+    this.suitDown = new SuitDownOverlay();
+    this.healthBar = new HealthBar();
+    this.lifecycle = new PlayerLifecycle(
+      this.player,
+      this.drones,
+      (visible) => this.suitDown.setVisible(visible),
+    );
+    this.player.setDeathHandler(() => this.lifecycle.markDead());
+
+    this.hud = new DebugHud(this.repulsor, this.drones);
+
     this.crosshair = new Crosshair();
 
     window.addEventListener('resize', this.onResize);
@@ -111,8 +136,13 @@ export class Game {
       const maxSteps = config.physics.maxStepsPerFrame;
       while (this.accumulator >= fixedDt && steps < maxSteps) {
         this.player.savePrevPhysicsState();
-        this.player.fixedUpdate(fixedDt, this.input, this.camera.getYaw());
-        this.repulsor.fixedUpdate(fixedDt, this.input);
+        if (this.lifecycle.isDead()) {
+          this.lifecycle.fixedUpdate(fixedDt);
+        } else {
+          this.player.fixedUpdate(fixedDt, this.input, this.camera.getYaw());
+          this.repulsor.fixedUpdate(fixedDt, this.input);
+        }
+        this.drones.fixedUpdate(fixedDt, this.player);
         this.projectiles.fixedUpdate(fixedDt);
         this.physics.step(fixedDt);
         this.arena.syncDynamicMeshes();
@@ -126,10 +156,12 @@ export class Game {
       const alpha = this.accumulator / fixedDt;
       this.player.updateVisualDynamics(frameDt);
       this.player.interpolateRender(alpha);
-      this.dummies.updateVisual(frameDt);
+      this.drones.updateVisual(frameDt);
       this.impactFx.update(frameDt);
       this.camera.update(frameDt, this.player);
       this.hud.update(frameDt, this.player);
+      this.healthBar.update(this.player.getHp(), this.player.getMaxHp());
+      this.healthBar.setVignette(this.player.getHitVignette());
 
       this.renderer.render(this.scene, this.camera.camera);
       this.input.endFrame(steps);
@@ -143,7 +175,9 @@ export class Game {
     window.removeEventListener('resize', this.onResize);
     this.input.dispose();
     this.crosshair.dispose();
-    this.dummies.dispose();
+    this.healthBar.dispose();
+    this.suitDown.dispose();
+    this.drones.dispose();
     this.projectiles.dispose();
     this.impactFx.dispose();
     this.physics.dispose();

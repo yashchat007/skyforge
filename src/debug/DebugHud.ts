@@ -1,6 +1,6 @@
 import { config } from '../config';
 import type { Repulsor } from '../combat/Repulsor';
-import type { TargetDummyManager } from '../entities/TargetDummy';
+import type { DroneManager } from '../entities/DroneManager';
 import type { Player, PlayerMovementState } from '../entities/Player';
 
 const hudCfg = config.hud;
@@ -12,11 +12,11 @@ export class DebugHud {
   private displayFps = 0;
 
   private readonly repulsor: Repulsor;
-  private readonly dummies: TargetDummyManager;
+  private readonly drones: DroneManager;
 
-  constructor(repulsor: Repulsor, dummies: TargetDummyManager) {
+  constructor(repulsor: Repulsor, drones: DroneManager) {
     this.repulsor = repulsor;
-    this.dummies = dummies;
+    this.drones = drones;
     const el = document.querySelector<HTMLElement>('#hud');
     if (!el) {
       throw new Error('#hud element not found');
@@ -35,22 +35,21 @@ export class DebugHud {
 
     const state = player.getState();
     const cooldown = player.getDodgeCooldown();
-    const speed = player.getSpeed();
-    const alt = player.getAltitude();
-    const vy = player.getVerticalSpeed();
-    const thrust = player.getThrustPercent();
+    const counts = this.drones.getStateCounts();
 
     this.el.textContent = [
       `fps: ${this.displayFps}`,
-      `speed: ${speed.toFixed(1)} m/s`,
-      `vertical: ${vy.toFixed(1)} m/s`,
-      `altitude: ${alt.toFixed(1)} m`,
-      `thrust: ${thrust.toFixed(0)}%`,
+      `speed: ${player.getSpeed().toFixed(1)} m/s`,
+      `vertical: ${player.getVerticalSpeed().toFixed(1)} m/s`,
+      `altitude: ${player.getAltitude().toFixed(1)} m`,
+      `thrust: ${player.getThrustPercent().toFixed(0)}%`,
       `state: ${formatState(state)}`,
       `dodge cd: ${cooldown > 0 ? cooldown.toFixed(2) + 's' : 'ready'}`,
+      `hp: ${player.getHp().toFixed(0)}/${player.getMaxHp()}`,
       `shots: ${this.repulsor.getShotsFired()}`,
       `hits: ${this.repulsor.getHits()}`,
-      `dummies: ${this.dummies.getAliveCount()}`,
+      `drones: ${this.drones.getAliveCount()}`,
+      `ai: P${counts.PATROL ?? 0} C${counts.CHASE ?? 0} A${counts.ATTACK ?? 0}`,
     ].join('\n');
   }
 }

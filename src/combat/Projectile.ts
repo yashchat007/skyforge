@@ -4,8 +4,9 @@ import { config } from '../config';
 import type { Physics } from '../physics/Physics';
 import type { HitRegistry } from './HitRegistry';
 import type { ImpactFx } from '../fx/ImpactFx';
+import { ColliderFactionMap } from './ColliderFaction';
 
-const p = config.repulsor.projectile;
+export type ProjectileFaction = 'player' | 'enemy';
 
 export interface ProjectileHit {
   collider: RAPIER.Collider;
@@ -13,29 +14,37 @@ export interface ProjectileHit {
   normal: THREE.Vector3;
   direction: THREE.Vector3;
   impulse: number;
+  faction: ProjectileFaction;
 }
 
 interface PooledProjectile {
   mesh: THREE.Mesh;
   trail: THREE.Line;
   active: boolean;
+  faction: ProjectileFaction;
   position: THREE.Vector3;
   velocity: THREE.Vector3;
   age: number;
   distance: number;
   excludeCollider: RAPIER.Collider;
   excludeBody: RAPIER.RigidBody;
+  radius: number;
+  maxLifetime: number;
+  maxRange: number;
+  maxStep: number;
 }
 
 export class ProjectilePool {
   private readonly projectiles: PooledProjectile[] = [];
   private readonly freeList: PooledProjectile[] = [];
-  private readonly shape: RAPIER.Ball;
-  private readonly geometry: THREE.SphereGeometry;
-  private readonly material: THREE.MeshStandardMaterial;
-  private readonly trailPositions: Float32Array;
-  private readonly trailGeo: THREE.BufferGeometry;
-  private readonly trailMat: THREE.LineBasicMaterial;
+  private readonly playerShape: RAPIER.Ball;
+  private readonly enemyShape: RAPIER.Ball;
+  private readonly playerGeometry: THREE.SphereGeometry;
+  private readonly enemyGeometry: THREE.SphereGeometry;
+  private readonly playerMaterial: THREE.MeshStandardMaterial;
+  private readonly enemyMaterial: THREE.MeshStandardMaterial;
+  private readonly playerTrailMat: THREE.LineBasicMaterial;
+  private readonly enemyTrailMat: THREE.LineBasicMaterial;
   private hitCounter = 0;
   private readonly lastHitPoint = new THREE.Vector3();
   private lastHitValid = false;
@@ -44,62 +53,107 @@ export class ProjectilePool {
   private readonly physics: Physics;
   private readonly registry: HitRegistry;
   private readonly impactFx: ImpactFx;
+  private readonly factions: ColliderFactionMap;
 
   constructor(
     scene: THREE.Scene,
     physics: Physics,
     registry: HitRegistry,
     impactFx: ImpactFx,
+    factions: ColliderFactionMap,
   ) {
     this.scene = scene;
     this.physics = physics;
     this.registry = registry;
     this.impactFx = impactFx;
-    this.shape = new RAPIER.Ball(p.radius);
-    this.geometry = new THREE.SphereGeometry(p.radius * 1.2, 8, 8);
-    this.material = new THREE.MeshStandardMaterial({
-      color: p.color,
-      emissive: p.emissive,
-      emissiveIntensity: p.emissiveIntensity,
+    this.factions = factions;
+
+    const pp = config.repulsor.projectile;
+    const ep = config.enemyProjectile;
+
+    this.playerShape = new RAPIER.Ball(pp.radius);
+    this.enemyShape = new RAPIER.Ball(ep.radius);
+    this.playerGeometry = new THREE.SphereGeometry(pp.radius * 1.2, 8, 8);
+    this.enemyGeometry = new THREE.SphereGeometry(ep.radius * 1.2, 8, 8);
+    this.playerMaterial = new THREE.MeshStandardMaterial({
+      color: pp.color,
+      emissive: pp.emissive,
+      emissiveIntensity: pp.emissiveIntensity,
       flatShading: true,
       transparent: true,
       opacity: 0.95,
     });
-    this.trailPositions = new Float32Array(6);
-    this.trailGeo = new THREE.BufferGeometry();
-    this.trailGeo.setAttribute(
-      'position',
-      new THREE.BufferAttribute(this.trailPositions, 3),
-    );
-    this.trailMat = new THREE.LineBasicMaterial({
-      color: p.trailColor,
+    this.enemyMaterial = new THREE.MeshStandardMaterial({
+      color: ep.color,
+      emissive: ep.emissive,
+      emissiveIntensity: ep.emissiveIntensity,
+      flatShading: true,
+      transparent: true,
+      opacity: 0.95,
+    });
+    this.playerTrailMat = new THREE.LineBasicMaterial({
+      color: pp.trailColor,
+      transparent: true,
+      opacity: 0.55,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.enemyTrailMat = new THREE.LineBasicMaterial({
+      color: ep.trailColor,
       transparent: true,
       opacity: 0.55,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
 
-    for (let i = 0; i < p.poolSize; i++) {
-      const mesh = new THREE.Mesh(this.geometry, this.material);
-      mesh.visible = false;
-      const trail = new THREE.Line(this.trailGeo.clone(), this.trailMat);
-      trail.visible = false;
-      this.scene.add(mesh);
-      this.scene.add(trail);
-      const proj: PooledProjectile = {
-        mesh,
-        trail,
-        active: false,
-        position: new THREE.Vector3(),
-        velocity: new THREE.Vector3(),
-        age: 0,
-        distance: 0,
-        excludeCollider: null as unknown as RAPIER.Collider,
-        excludeBody: null as unknown as RAPIER.RigidBody,
-      };
-      this.projectiles.push(proj);
-      this.freeList.push(proj);
+    for (let i = 0; i < pp.poolSize; i++) {
+      this.allocSlot('player', pp.radius, pp.maxLifetime, pp.maxRange, pp.maxStep);
     }
+    for (let i = 0; i < 24; i++) {
+      this.allocSlot('enemy', ep.radius, ep.maxLifetime, ep.maxRange, ep.maxStep);
+    }
+  }
+
+  private allocSlot(
+    faction: ProjectileFaction,
+    radius: number,
+    maxLifetime: number,
+    maxRange: number,
+    maxStep: number,
+  ): void {
+    const isPlayer = faction === 'player';
+    const geometry = isPlayer ? this.playerGeometry : this.enemyGeometry;
+    const material = isPlayer ? this.playerMaterial : this.enemyMaterial;
+    const trailMat = isPlayer ? this.playerTrailMat : this.enemyTrailMat;
+    const trailGeo = new THREE.BufferGeometry();
+    trailGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array(6), 3),
+    );
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.visible = false;
+    const trail = new THREE.Line(trailGeo, trailMat);
+    trail.visible = false;
+    this.scene.add(mesh);
+    this.scene.add(trail);
+    const proj: PooledProjectile = {
+      mesh,
+      trail,
+      active: false,
+      faction,
+      position: new THREE.Vector3(),
+      velocity: new THREE.Vector3(),
+      age: 0,
+      distance: 0,
+      excludeCollider: null as unknown as RAPIER.Collider,
+      excludeBody: null as unknown as RAPIER.RigidBody,
+      radius,
+      maxLifetime,
+      maxRange,
+      maxStep,
+    };
+    this.projectiles.push(proj);
+    this.freeList.push(proj);
   }
 
   get totalPooled(): number {
@@ -128,15 +182,51 @@ export class ProjectilePool {
     this.hitCounter = 0;
   }
 
-  spawn(
+  spawnPlayer(
     origin: THREE.Vector3,
     direction: THREE.Vector3,
     speed: number,
     excludeCollider: RAPIER.Collider,
     excludeBody: RAPIER.RigidBody,
   ): boolean {
-    const slot = this.freeList.pop();
+    return this.spawn(
+      'player',
+      origin,
+      direction,
+      speed,
+      excludeCollider,
+      excludeBody,
+    );
+  }
+
+  spawnEnemy(
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    speed: number,
+    excludeCollider: RAPIER.Collider,
+    excludeBody: RAPIER.RigidBody,
+  ): boolean {
+    return this.spawn(
+      'enemy',
+      origin,
+      direction,
+      speed,
+      excludeCollider,
+      excludeBody,
+    );
+  }
+
+  private spawn(
+    faction: ProjectileFaction,
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    speed: number,
+    excludeCollider: RAPIER.Collider,
+    excludeBody: RAPIER.RigidBody,
+  ): boolean {
+    const slot = this.freeList.find((p) => !p.active && p.faction === faction);
     if (!slot) return false;
+    this.freeList.splice(this.freeList.indexOf(slot), 1);
     slot.active = true;
     slot.position.copy(origin);
     slot.velocity.copy(direction).normalize().multiplyScalar(speed);
@@ -155,13 +245,15 @@ export class ProjectilePool {
     for (const proj of this.projectiles) {
       if (!proj.active) continue;
       proj.age += dt;
-      if (proj.age > p.maxLifetime) {
+      if (proj.age > proj.maxLifetime) {
         this.release(proj);
         continue;
       }
 
+      const shape =
+        proj.faction === 'player' ? this.playerShape : this.enemyShape;
       const stepLen = proj.velocity.length() * dt;
-      const steps = Math.max(1, Math.ceil(stepLen / p.maxStep));
+      const steps = Math.max(1, Math.ceil(stepLen / proj.maxStep));
       const subDt = dt / steps;
       let hit = false;
 
@@ -171,7 +263,7 @@ export class ProjectilePool {
           { x: proj.position.x, y: proj.position.y, z: proj.position.z },
           { w: 1, x: 0, y: 0, z: 0 },
           { x: disp.x, y: disp.y, z: disp.z },
-          this.shape,
+          shape,
           0,
           1,
           true,
@@ -179,6 +271,7 @@ export class ProjectilePool {
           undefined,
           proj.excludeCollider,
           proj.excludeBody,
+          (collider) => this.canHit(proj.faction, collider),
         );
 
         if (cast) {
@@ -199,6 +292,7 @@ export class ProjectilePool {
             normal,
             direction: dir,
             impulse: config.repulsor.crateImpulse,
+            faction: proj.faction,
           });
           hit = true;
         } else {
@@ -207,7 +301,7 @@ export class ProjectilePool {
         }
       }
 
-      if (hit || proj.distance > p.maxRange) {
+      if (hit || proj.distance > proj.maxRange) {
         this.release(proj);
         continue;
       }
@@ -215,6 +309,16 @@ export class ProjectilePool {
       proj.mesh.position.copy(proj.position);
       this.updateTrail(proj);
     }
+  }
+
+  private canHit(
+    faction: ProjectileFaction,
+    collider: RAPIER.Collider,
+  ): boolean {
+    const cf = this.factions.get(collider);
+    if (faction === 'player' && cf === 'player') return false;
+    if (faction === 'enemy' && cf === 'drone') return false;
+    return true;
   }
 
   private resolveHit(hit: ProjectileHit): void {
@@ -226,7 +330,7 @@ export class ProjectilePool {
     const applyImpulse = body !== null && body.isDynamic();
     const listener = this.registry.resolve(hit.collider);
     listener?.onProjectileHit(hit);
-    if (applyImpulse && body) {
+    if (applyImpulse && body && hit.faction === 'player') {
       const impulse = hit.impulse;
       body.applyImpulseAtPoint(
         {
@@ -241,7 +345,11 @@ export class ProjectilePool {
   }
 
   private updateTrail(proj: PooledProjectile): void {
-    const back = proj.velocity.clone().normalize().multiplyScalar(-p.trailLength);
+    const len =
+      proj.faction === 'player'
+        ? config.repulsor.projectile.trailLength
+        : config.enemyProjectile.trailLength;
+    const back = proj.velocity.clone().normalize().multiplyScalar(-len);
     const a = proj.position;
     const b = proj.position.clone().add(back);
     const pos = proj.trail.geometry.attributes.position as THREE.BufferAttribute;
@@ -263,9 +371,11 @@ export class ProjectilePool {
       this.scene.remove(proj.trail);
       proj.trail.geometry.dispose();
     }
-    this.geometry.dispose();
-    this.material.dispose();
-    this.trailMat.dispose();
-    this.trailGeo.dispose();
+    this.playerGeometry.dispose();
+    this.enemyGeometry.dispose();
+    this.playerMaterial.dispose();
+    this.enemyMaterial.dispose();
+    this.playerTrailMat.dispose();
+    this.enemyTrailMat.dispose();
   }
 }

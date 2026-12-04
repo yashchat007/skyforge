@@ -1,0 +1,373 @@
+import * as THREE from 'three';
+import RAPIER from '@dimforge/rapier3d-compat';
+import { config } from '../config';
+import { Health } from '../combat/Health';
+import type { ColliderFactionMap } from '../combat/ColliderFaction';
+import type { HitListener } from '../combat/HitRegistry';
+import type { ProjectileHit } from '../combat/Projectile';
+import { DroneBrain, DroneState } from '../ai/DroneBrain';
+import { ChunkDebris, spawnChunkBurst } from '../fx/ChunkDebris';
+import type { Physics } from '../physics/Physics';
+import type { Player } from './Player';
+
+const d = config.drone;
+const gY = config.physics.gravity.y;
+const phys = config.physics;
+
+export class Drone implements HitListener {
+  readonly group = new THREE.Group();
+  readonly brain: DroneBrain;
+  readonly physicsPosition = new THREE.Vector3();
+  readonly velocity = new THREE.Vector3();
+  readonly collider: RAPIER.Collider;
+  readonly body: RAPIER.RigidBody;
+  private readonly hitBody: RAPIER.RigidBody;
+  private readonly hitCollider: RAPIER.Collider;
+
+  private readonly mesh: THREE.Mesh;
+  private readonly emitter: THREE.Mesh;
+  private readonly health: Health;
+  private readonly controller: RAPIER.KinematicCharacterController;
+  private flashTimer = 0;
+  private despawning = false;
+  private fallTimer = 0;
+  private deadVisual = false;
+  private bodyBank = 0;
+  private bodyBankVel = 0;
+  private readonly chunks: ChunkDebris[] = [];
+  private readonly spawnPos: THREE.Vector3;
+  private thrustEnabled = true;
+
+  private readonly physics: Physics;
+  private readonly factionMap: ColliderFactionMap;
+  private readonly registry: import('../combat/HitRegistry').HitRegistry;
+
+  constructor(
+    physics: Physics,
+    scene: THREE.Scene,
+    registry: import('../combat/HitRegistry').HitRegistry,
+    factionMap: ColliderFactionMap,
+    spawn: { x: number; y: number; z: number },
+    index: number,
+  ) {
+    this.physics = physics;
+    this.registry = registry;
+    this.factionMap = factionMap;
+    this.spawnPos = new THREE.Vector3(spawn.x, spawn.y, spawn.z);
+
+    const bodyMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.9, 0.35, 0.9),
+      new THREE.MeshLambertMaterial({ color: d.bodyColor, flatShading: true }),
+    );
+    this.mesh = bodyMesh;
+    this.emitter = new THREE.Mesh(
+      new THREE.SphereGeometry(0.12, 6, 6),
+      new THREE.MeshLambertMaterial({
+        color: 0x662222,
+        emissive: 0x330000,
+        flatShading: true,
+      }),
+    );
+    this.emitter.position.set(0, 0, 0.48);
+    this.group.add(bodyMesh, this.emitter);
+    this.group.position.copy(this.spawnPos);
+    scene.add(this.group);
+
+    const bodyDesc = RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(
+      spawn.x,
+      spawn.y,
+      spawn.z,
+    );
+    this.body = physics.world.createRigidBody(bodyDesc);
+    this.collider = physics.world.createCollider(
+      RAPIER.ColliderDesc.capsule(d.capsuleHalfHeight, d.capsuleRadius).setTranslation(
+        0,
+        d.capsuleHalfHeight + d.capsuleRadius,
+        0,
+      ),
+      this.body,
+    );
+    this.factionMap.register(this.collider, 'drone');
+
+    this.hitBody = physics.world.createRigidBody(
+      RAPIER.RigidBodyDesc.fixed().setTranslation(spawn.x, spawn.y, spawn.z),
+    );
+    this.hitCollider = physics.world.createCollider(
+      RAPIER.ColliderDesc.ball(d.capsuleRadius + 0.25).setSensor(false),
+      this.hitBody,
+    );
+    this.factionMap.register(this.hitCollider, 'drone');
+    this.registry.register(this.hitCollider, this);
+
+    this.controller = physics.world.createCharacterController(
+      phys.characterOffset,
+    );
+    this.controller.setApplyImpulsesToDynamicBodies(true);
+    this.controller.setCharacterMass(d.mass);
+    this.controller.enableAutostep(phys.autostepMaxHeight, phys.autostepMinWidth, true);
+
+    this.brain = new DroneBrain(physics, [this.collider, this.hitCollider], index);
+    this.health = new Health(d.maxHp, () => this.onHealthDeath());
+
+    this.physicsPosition.copy(this.spawnPos);
+  }
+
+  getState(): DroneState {
+    return this.brain.state;
+  }
+
+  isAlive(): boolean {
+    return this.brain.state !== DroneState.DEAD && !this.despawning;
+  }
+
+  isCharging(): boolean {
+    return this.brain.isChargingOrFiring();
+  }
+
+  // --- Headless / verification hooks (not used in production gameplay) ---
+
+  getHpForTest(): number {
+    return this.health.hp;
+  }
+
+  shouldSimulate(): boolean {
+    return !this.despawning;
+  }
+
+  /** Headless / verification: hold spawn pose while AI still runs. */
+  lockAtSpawnForTest(lock: boolean): void {
+    this.lockAtSpawnForTestFlag = lock;
+  }
+
+  private lockAtSpawnForTestFlag = false;
+
+  onProjectileHit(hit: ProjectileHit): void {
+    if (this.brain.state === DroneState.DEAD) return;
+    this.flashTimer = 0.08;
+    (this.mesh.material as THREE.MeshLambertMaterial).emissive.setHex(0xffffff);
+    this.velocity.addScaledVector(
+      hit.direction,
+      d.hitKnockback / d.mass,
+    );
+    this.health.takeDamage(d.repulsorDamage);
+  }
+
+  fixedUpdate(
+    dt: number,
+    player: Player,
+    hasAttackToken: boolean,
+    peers: THREE.Vector3[],
+    onFire: (origin: THREE.Vector3, dir: THREE.Vector3) => void,
+  ): void {
+    if (this.despawning) return;
+
+    if (this.deadVisual) {
+      this.fallTimer += dt;
+      this.thrustEnabled = false;
+      this.integrateFall(dt);
+      if (this.fallTimer >= d.fallDeathDelay) {
+        this.explodeChunks();
+        return;
+      }
+      this.syncFromBody();
+      this.syncHitbox();
+      return;
+    }
+
+    this.syncFromBody();
+    const { steering, fire } = this.brain.fixedUpdate(
+      dt,
+      this.physicsPosition,
+      player,
+      hasAttackToken,
+      peers,
+    );
+
+    if (fire.shouldFire) {
+      onFire(fire.aimOrigin, fire.aimDirection);
+    }
+
+    if (this.lockAtSpawnForTestFlag) {
+      this.velocity.set(0, 0, 0);
+      this.body.setTranslation(
+        { x: this.spawnPos.x, y: this.spawnPos.y, z: this.spawnPos.z },
+        true,
+      );
+    } else if (this.thrustEnabled) {
+      this.applyFlightForces(dt, steering);
+      this.integrateMotion(dt);
+    }
+    this.syncFromBody();
+    this.syncHitbox();
+  }
+
+  updateVisual(dt: number): void {
+    const charge = this.brain.getChargeProgress();
+    const em = this.emitter.material as THREE.MeshLambertMaterial;
+    em.emissive.setRGB(charge * 0.9, 0, 0);
+    em.emissiveIntensity = 1 + charge * 2;
+
+    if (this.flashTimer > 0) {
+      this.flashTimer -= dt;
+      if (this.flashTimer <= 0 && !this.deadVisual) {
+        (this.mesh.material as THREE.MeshLambertMaterial).emissive.setHex(0x000000);
+      }
+    }
+
+    const lat = this.velocity.x;
+    const targetBank = THREE.MathUtils.clamp(-lat * 0.04, -0.35, 0.35);
+    const step = 1 - Math.exp(-12 * dt);
+    this.bodyBank += (targetBank - this.bodyBank) * step;
+    this.bodyBankVel *= 0.9;
+
+    this.group.position.copy(this.physicsPosition);
+    this.group.rotation.y = Math.atan2(this.velocity.x, this.velocity.z + 0.001);
+    this.mesh.rotation.z = this.bodyBank;
+
+    for (let i = this.chunks.length - 1; i >= 0; i--) {
+      const c = this.chunks[i]!;
+      if (c.update(dt, this.physics)) {
+        this.chunks.splice(i, 1);
+      }
+    }
+  }
+
+  resetToSpawn(index: number): void {
+    this.despawning = false;
+    this.deadVisual = false;
+    this.fallTimer = 0;
+    this.thrustEnabled = true;
+    this.velocity.set(0, 0, 0);
+    this.body.setTranslation(
+      { x: this.spawnPos.x, y: this.spawnPos.y, z: this.spawnPos.z },
+      true,
+    );
+    this.mesh.visible = true;
+    this.health.reset();
+    this.brain.resetPatrol(index);
+    this.registry.register(this.hitCollider, this);
+    this.factionMap.register(this.hitCollider, 'drone');
+    this.syncHitbox();
+  }
+
+  private onHealthDeath(): void {
+    this.brain.setDead();
+    this.deadVisual = true;
+    this.thrustEnabled = false;
+    this.fallTimer = 0;
+    this.registry.unregister(this.hitCollider);
+    this.velocity.set(
+      (Math.random() - 0.5) * 2,
+      1.5,
+      (Math.random() - 0.5) * 2,
+    );
+  }
+
+  private explodeChunks(): void {
+    if (this.despawning) return;
+    this.despawning = true;
+    this.mesh.visible = false;
+    const chunks = spawnChunkBurst(
+      this.physics,
+      this.group.parent as THREE.Scene,
+      this.physicsPosition,
+      d.deathChunk,
+    );
+    this.chunks.push(...chunks);
+    this.physics.world.removeRigidBody(this.body);
+    if (this.hitBody) {
+      this.physics.world.removeRigidBody(this.hitBody);
+    }
+    this.factionMap.unregister(this.hitCollider);
+    this.factionMap.unregister(this.collider);
+    this.group.removeFromParent();
+  }
+
+  private applyFlightForces(
+    dt: number,
+    steering: import('../ai/DroneBrain').DroneSteering,
+  ): void {
+    const force = new THREE.Vector3();
+    const altErr = steering.hoverAltitude - this.physicsPosition.y;
+    force.y += d.mass * -gY + d.hoverKp * altErr - d.hoverKd * this.velocity.y;
+    force.y += steering.lift * 0.15;
+    force.add(steering.horizontal);
+
+    const speed = this.velocity.length();
+    if (speed > 0.01) {
+      force.addScaledVector(this.velocity, -d.dragLinear);
+      force.addScaledVector(this.velocity, -d.dragQuadratic * speed);
+    }
+
+    const accel = force.divideScalar(d.mass);
+    accel.y += gY;
+    this.velocity.addScaledVector(accel, dt);
+  }
+
+  private integrateMotion(dt: number): void {
+    const displacement = this.velocity.clone().multiplyScalar(dt);
+    const maxStep = phys.subStepMaxDisplacement;
+    const steps = Math.max(1, Math.ceil(displacement.length() / maxStep));
+    const subDt = dt / steps;
+    for (let i = 0; i < steps; i++) {
+      const sub =
+        i === steps - 1
+          ? displacement
+          : this.velocity.clone().multiplyScalar(subDt);
+      if (i < steps - 1) displacement.sub(sub);
+      this.moveWithController(sub);
+    }
+  }
+
+  private integrateFall(dt: number): void {
+    this.velocity.y += gY * dt;
+    const disp = this.velocity.clone().multiplyScalar(dt);
+    this.moveWithController(disp);
+    if (this.physicsPosition.y < 0.5) {
+      this.explodeChunks();
+    }
+  }
+
+  private moveWithController(displacement: THREE.Vector3): void {
+    this.controller.computeColliderMovement(
+      this.collider,
+      { x: displacement.x, y: displacement.y, z: displacement.z },
+    );
+    const corrected = this.controller.computedMovement();
+    const t = this.body.translation();
+    const next = {
+      x: t.x + corrected.x,
+      y: t.y + corrected.y,
+      z: t.z + corrected.z,
+    };
+    this.body.setNextKinematicTranslation(next);
+    this.body.setTranslation(next, true);
+  }
+
+  private syncFromBody(): void {
+    const t = this.body.translation();
+    this.physicsPosition.set(t.x, t.y, t.z);
+  }
+
+  private syncHitbox(): void {
+    if (this.deadVisual || this.despawning) return;
+    const t = this.physicsPosition;
+    this.hitBody.setTranslation({ x: t.x, y: t.y + 0.4, z: t.z }, true);
+  }
+
+  dispose(): void {
+    if (!this.despawning) {
+      this.registry.unregister(this.hitCollider);
+      this.factionMap.unregister(this.hitCollider);
+    this.factionMap.unregister(this.collider);
+      this.physics.world.removeRigidBody(this.body);
+    }
+    this.mesh.geometry.dispose();
+    (this.mesh.material as THREE.Material).dispose();
+    this.emitter.geometry.dispose();
+    (this.emitter.material as THREE.Material).dispose();
+    for (const c of this.chunks) {
+      c.dispose(this.physics);
+    }
+  }
+}

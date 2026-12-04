@@ -26,4 +26,9 @@ export class Health {
     }
     return false;
   }
+
+  reset(fullHp?: number): void {
+    this.dead = false;
+    this.hp = fullHp ?? this.maxHp;
+  }
 }

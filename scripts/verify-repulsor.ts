@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { config } from '../src/config';
 import { FollowCamera } from '../src/camera/FollowCamera';
+import { ColliderFactionMap } from '../src/combat/ColliderFaction';
 import { HitRegistry } from '../src/combat/HitRegistry';
 import { ProjectilePool } from '../src/combat/Projectile';
 import { Repulsor } from '../src/combat/Repulsor';
@@ -60,7 +61,10 @@ async function createHarness(withArena = false): Promise<Harness> {
     ? new Arena(scene, physics)
     : (addLowFloor(physics), ({} as Arena));
   const registry = new HitRegistry();
+  const factions = new ColliderFactionMap();
   const player = new Player(physics, scene);
+  factions.register(player.collider, 'player');
+  registry.register(player.collider, player);
   const camera = new FollowCamera(1.6);
   const impactFx = new ImpactFx(scene);
   const projectiles = new ProjectilePool(
@@ -68,6 +72,7 @@ async function createHarness(withArena = false): Promise<Harness> {
     physics,
     registry,
     impactFx,
+    factions,
   );
   const repulsor = new Repulsor(player, camera, physics, projectiles);
   const input = new TestFireInput();

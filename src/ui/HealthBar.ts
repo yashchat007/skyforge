@@ -1,0 +1,57 @@
+export class HealthBar {
+  private readonly root: HTMLElement;
+  private readonly fill: HTMLElement;
+
+  constructor() {
+    const root = document.createElement('div');
+    root.id = 'health-bar';
+    Object.assign(root.style, {
+      position: 'fixed',
+      left: '16px',
+      bottom: '20px',
+      width: '180px',
+      height: '10px',
+      background: 'rgba(0,0,0,0.45)',
+      border: '1px solid rgba(200,230,255,0.35)',
+      borderRadius: '3px',
+      pointerEvents: 'none',
+      overflow: 'hidden',
+    });
+    const fill = document.createElement('div');
+    Object.assign(fill.style, {
+      height: '100%',
+      width: '100%',
+      background: 'linear-gradient(90deg, #2a8f5c, #5cf0a0)',
+      transformOrigin: 'left center',
+      transition: 'transform 0.08s linear',
+    });
+    root.appendChild(fill);
+    document.body.appendChild(root);
+    this.root = root;
+    this.fill = fill;
+  }
+
+  update(hp: number, maxHp: number): void {
+    const ratio = Math.max(0, Math.min(1, hp / maxHp));
+    this.fill.style.transform = `scaleX(${ratio})`;
+    if (ratio < 0.35) {
+      this.fill.style.background = 'linear-gradient(90deg, #8f2a2a, #f05c5c)';
+    } else {
+      this.fill.style.background = 'linear-gradient(90deg, #2a8f5c, #5cf0a0)';
+    }
+  }
+
+  setVignette(intensity: number): void {
+    const a = Math.min(0.55, intensity * 0.55);
+    this.root.style.boxShadow = a > 0.01 ? `0 0 40px ${a} rgba(255,40,40,0.5) inset` : 'none';
+    document.body.style.boxShadow =
+      a > 0.01
+        ? `inset 0 0 120px rgba(120,0,0,${a})`
+        : 'none';
+  }
+
+  dispose(): void {
+    document.body.style.boxShadow = 'none';
+    this.root.remove();
+  }
+}
