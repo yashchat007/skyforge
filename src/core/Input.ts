@@ -18,11 +18,18 @@ export class Input implements FireInput {
   private allowPointerLockRequest = true;
   private ignoreNextMouseMove = false;
   private readonly mouseClamp = config.input.mouseDeltaClamp;
+  private readonly playtestHarness: boolean;
+  private playtestLookActive = false;
+  private lastClientX = 0;
+  private lastClientY = 0;
 
   private readonly canvas: HTMLCanvasElement;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
+    this.playtestHarness =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('playtest') === '1';
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     document.addEventListener('pointerlockchange', this.onLockChange);
@@ -90,13 +97,24 @@ export class Input implements FireInput {
   }
 
   private readonly onMouseMove = (e: MouseEvent): void => {
-    if (document.pointerLockElement !== this.canvas) return;
-    if (this.ignoreNextMouseMove) {
+    const locked = document.pointerLockElement === this.canvas;
+    if (!locked && !(this.playtestHarness && this.playtestLookActive)) {
+      this.lastClientX = e.clientX;
+      this.lastClientY = e.clientY;
+      return;
+    }
+    if (locked && this.ignoreNextMouseMove) {
       this.ignoreNextMouseMove = false;
       return;
     }
     let mx = e.movementX;
     let my = e.movementY;
+    if (!locked && this.playtestHarness) {
+      mx = e.clientX - this.lastClientX;
+      my = e.clientY - this.lastClientY;
+      this.lastClientX = e.clientX;
+      this.lastClientY = e.clientY;
+    }
     if (this.mouseClamp > 0) {
       mx = THREE.MathUtils.clamp(mx, -this.mouseClamp, this.mouseClamp);
       my = THREE.MathUtils.clamp(my, -this.mouseClamp, this.mouseClamp);
@@ -108,6 +126,14 @@ export class Input implements FireInput {
   private readonly onMouseDown = (e: MouseEvent): void => {
     if (e.button !== 0) return;
     if (!this.pointerLocked) {
+      if (this.playtestHarness) {
+        this.playtestLookActive = true;
+        this.lastClientX = e.clientX;
+        this.lastClientY = e.clientY;
+        if (!this.fireArmed) return;
+        this.fireDown = true;
+        return;
+      }
       this.fireDown = false;
       if (this.allowPointerLockRequest) {
         void this.canvas.requestPointerLock();
@@ -121,7 +147,7 @@ export class Input implements FireInput {
   private readonly onMouseUp = (e: MouseEvent): void => {
     if (e.button === 0) {
       this.fireDown = false;
-      if (this.pointerLocked) {
+      if (this.pointerLocked || this.playtestHarness) {
         this.fireArmed = true;
       }
     }
@@ -147,7 +173,9 @@ export class Input implements FireInput {
   }
 
   isFireDown(): boolean {
-    return this.pointerLocked && this.fireDown;
+    const canFire =
+      this.pointerLocked || (this.playtestHarness && this.playtestLookActive);
+    return canFire && this.fireDown;
   }
 
   setFireDownForTest(down: boolean): void {

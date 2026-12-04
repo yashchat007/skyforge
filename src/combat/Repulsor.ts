@@ -43,7 +43,7 @@ export class Repulsor {
   }
 
   getHits(): number {
-    return this.projectiles.getHitCount();
+    return this.projectiles.getPlayerLandedHitCount();
   }
 
   resetStats(): void {

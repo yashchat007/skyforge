@@ -84,6 +84,7 @@ export class DroneBrain {
     hasAttackToken: boolean,
     peers: ReadonlyArray<{ physicsPosition: THREE.Vector3 }>,
     aggroEnabled = true,
+    allowCombatEngage = true,
     allowFire = true,
   ): { steering: DroneSteering; fire: DroneFireRequest } {
     this.position.copy(selfPos);
@@ -105,8 +106,9 @@ export class DroneBrain {
     const dist = selfPos.distanceTo(playerPos);
     const los =
       aggroEnabled && this.hasLineOfSight(selfPos, playerPos, player.collider);
-    const inDetect = aggroEnabled && dist <= d.detectionRadius;
-    const inAttack = inDetect && dist <= d.attackRange && los;
+    const canEngage = aggroEnabled && allowCombatEngage;
+    const inDetect = canEngage && dist <= d.detectionRadius;
+    const inAttackRange = inDetect && dist <= d.attackRange && los;
 
     switch (this.state) {
       case DroneState.PATROL:
@@ -116,7 +118,7 @@ export class DroneBrain {
         }
         break;
       case DroneState.CHASE:
-        if (inAttack) {
+        if (inAttackRange && hasAttackToken) {
           this.state = DroneState.ATTACK;
         } else if (!inDetect || !los) {
           this.lostTimer += dt;
@@ -129,7 +131,11 @@ export class DroneBrain {
         }
         break;
       case DroneState.ATTACK:
-        if (!inDetect || !los) {
+        if (!hasAttackToken || !inAttackRange) {
+          this.state = DroneState.CHASE;
+          this.charging = false;
+          this.chargeTimer = 0;
+        } else if (!inDetect || !los) {
           this.lostTimer += dt;
           if (this.lostTimer >= d.lostTargetSeconds) {
             this.state = DroneState.CHASE;
@@ -138,10 +144,6 @@ export class DroneBrain {
             this.charging = false;
             this.chargeTimer = 0;
           }
-        } else if (!inAttack) {
-          this.state = DroneState.CHASE;
-          this.charging = false;
-          this.chargeTimer = 0;
         } else {
           this.lostTimer = 0;
         }

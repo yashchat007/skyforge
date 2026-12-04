@@ -80,8 +80,9 @@ export class DebugHud {
       `hp: ${player.getHp().toFixed(0)}/${player.getMaxHp()}`,
       `shots: ${this.repulsor.getShotsFired()}`,
       `hits: ${this.repulsor.getHits()}`,
+      `dmg taken: ${player.getDamageTaken().toFixed(0)}`,
       `drones: ${this.drones.getAliveCount()}`,
-      `ai: P${counts.PATROL ?? 0} C${counts.CHASE ?? 0} A${counts.ATTACK ?? 0}`,
+      `ai: P${counts.PATROL ?? 0} C${counts.CHASE ?? 0} A${counts.ATTACK ?? 0} T${this.drones.getAttackTokenCount()}`,
     ].join('\n');
   }
 

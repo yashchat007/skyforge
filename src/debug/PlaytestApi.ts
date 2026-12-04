@@ -32,6 +32,10 @@ export interface SkyforgePlaytestSnapshot {
   rollRadians: number;
   introBlend: number;
   droneScreens: Array<{ x: number; y: number; onScreen: boolean; dist: number }>;
+  attackTokenCount: number;
+  combatGraceActive: boolean;
+  glowSpriteTransparent: boolean;
+  glowSpriteHasMap: boolean;
 }
 
 export function installPlaytestApi(game: Game): void {
@@ -197,7 +201,7 @@ export function installPlaytestApi(game: Game): void {
         playerScreen,
         pointerLocked: game.input.pointerLocked,
         shots: game.repulsor.getShotsFired(),
-        hits: game.projectiles.getHitCount(),
+        hits: game.projectiles.getPlayerLandedHitCount(),
         enemyShotsFired: game.projectiles.getEnemyShotsFired(),
         hp: player.getHp(),
         missionKills: prog.current,
@@ -209,19 +213,11 @@ export function installPlaytestApi(game: Game): void {
         rollRadians: game.camera.getRollRadians(),
         introBlend: game.camera.getIntroBlend(),
         droneScreens: [...dronesOnScreen],
+        attackTokenCount: game.drones.getAttackTokenCount(),
+        combatGraceActive: game.drones.isCombatGraceActive(),
+        glowSpriteTransparent: list[0]?.getGlowMaterialForTest().transparent ?? false,
+        glowSpriteHasMap: list[0]?.getGlowMaterialForTest().map != null,
       };
-    },
-    /** Playtest harness: snap view toward a living drone (defaults to closest). */
-    lockAimOnDrone(index: number): void {
-      game.playtestAimDroneIndex = index;
-    },
-
-    unlockAimOnDrone(): void {
-      game.playtestAimDroneIndex = -1;
-    },
-
-    armScriptedShots(count: number): void {
-      game.armPlaytestScriptedShots(count);
     },
 
     getDroneIndexInCrosshair(): number | null {
@@ -281,6 +277,39 @@ export function installPlaytestApi(game: Game): void {
       game.camera.setTestView(yaw, pitch);
       game.camera.update(1 / 60, game.player);
       return true;
+    },
+
+    getAimCorrectionTowardDrone(index: number): {
+      movementX: number;
+      movementY: number;
+    } | null {
+      const list = game.drones.dronesList();
+      const drone = list[index];
+      if (!drone?.isAlive()) return null;
+      const target = drone.physicsPosition.clone();
+      target.y += 0.35;
+
+      const cam = game.camera.camera;
+      cam.getWorldDirection(fwd);
+      const to = target.sub(cam.position);
+      if (to.lengthSq() < 0.01) return null;
+      to.normalize();
+
+      const wishYaw = Math.atan2(to.x, to.z);
+      const currentYaw = game.camera.getYaw();
+      let dy = wishYaw - currentYaw;
+      while (dy > Math.PI) dy -= Math.PI * 2;
+      while (dy < -Math.PI) dy += Math.PI * 2;
+
+      const horiz = Math.hypot(to.x, to.z);
+      const wishPitch = Math.atan2(to.y, horiz);
+      const dp = wishPitch - game.camera.getPitchRadians();
+
+      const sens = config.input.mouseSensitivity;
+      return {
+        movementX: (-dy / sens) * 0.42,
+        movementY: (-dp / sens) * 0.42,
+      };
     },
 
     getAimCorrectionTowardClosest(): {

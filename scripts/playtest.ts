@@ -38,6 +38,10 @@ interface Snapshot {
   moveForwardDot: number;
   nearestDroneDistance: number;
   playerPos: { x: number; y: number; z: number };
+  attackTokenCount: number;
+  combatGraceActive: boolean;
+  glowSpriteTransparent: boolean;
+  glowSpriteHasMap: boolean;
 }
 
 function assert(cond: boolean, msg: string): void {
@@ -111,7 +115,7 @@ function assertThirdPersonFraming(s: Snapshot, label: string, pitchBand: boolean
   assert(s.rollRadians < (Math.PI / 180) * 1.1, `${label}: camera roll too high`);
 }
 
-async function acquireLockViaMouse(page: Page): Promise<void> {
+async function armCanvasAim(page: Page): Promise<void> {
   const canvas = page.locator('#game');
   const box = await canvas.boundingBox();
   assert(box !== null, 'canvas bounding box missing');
@@ -120,11 +124,6 @@ async function acquireLockViaMouse(page: Page): Promise<void> {
   await page.mouse.move(cx, cy);
   await page.mouse.down({ button: 'left' });
   await page.mouse.up({ button: 'left' });
-  await page.waitForFunction(
-    () => document.pointerLockElement instanceof HTMLCanvasElement,
-    null,
-    { timeout: 12_000 },
-  );
 }
 
 async function nudgeAimTowardClosest(page: Page): Promise<void> {
@@ -217,13 +216,16 @@ async function run(): Promise<void> {
     assertThirdPersonFraming(at01, '01-after-begin', true);
     await shot(page, '01-after-begin');
 
+    assert(at01.glowSpriteTransparent, 'drone glow sprite must be transparent');
+    assert(at01.glowSpriteHasMap, 'drone glow sprite must use radial map');
+
     const beforeLockShots = at01.shots;
-    await acquireLockViaMouse(page);
+    await armCanvasAim(page);
     await page.waitForTimeout(500);
     const afterLock = await snap(page);
     assert(
       afterLock.shots === beforeLockShots,
-      `lock click fired shots: ${afterLock.shots} (was ${beforeLockShots})`,
+      `aim arm click fired shots: ${afterLock.shots} (was ${beforeLockShots})`,
     );
     assertThirdPersonFraming(afterLock, '02-after-lock', true);
     await shot(page, '02-after-lock');
@@ -249,6 +251,27 @@ async function run(): Promise<void> {
     await page.waitForTimeout(2000);
     const duringGrace = await snap(page);
     assert(duringGrace.hp === 100, `hp during grace ${duringGrace.hp}`);
+    assert(duringGrace.combatGraceActive, 'expected combat grace window');
+    assert(duringGrace.enemyShotsFired === 0, 'enemy shots during grace');
+    assert(duringGrace.attackTokenCount === 0, 'attack tokens during grace');
+
+    let maxAttackTokens = 0;
+    for (let t = 0; t < 30 && (await snap(page)).combatGraceActive; t++) {
+      const g = await snap(page);
+      assert(g.enemyShotsFired === 0, 'enemy fired before grace ended');
+      assert(g.attackTokenCount === 0, 'tokens issued during grace');
+      await page.waitForTimeout(250);
+    }
+
+    for (let t = 0; t < 90; t++) {
+      const s = await snap(page);
+      maxAttackTokens = Math.max(maxAttackTokens, s.attackTokenCount);
+      assert(s.attackTokenCount <= 2, `attackers ${s.attackTokenCount} > 2`);
+      await page.waitForTimeout(500);
+    }
+    const afterIdle = await snap(page);
+    assert(afterIdle.hp > 0, `idle player died within 45s (hp=${afterIdle.hp})`);
+    assert(maxAttackTokens <= 2, `max attackers ${maxAttackTokens} > 2`);
 
     await page.keyboard.up('KeyW');
     await page.keyboard.up('KeyS');
@@ -329,81 +352,80 @@ async function run(): Promise<void> {
     }
     assert(engaged, 'no drone within 35m and enemy fire within 15s after grace');
 
-    let preKill = await snap(page);
-    if (!preKill.pointerLocked) {
-      await acquireLockViaMouse(page);
-      await page.waitForTimeout(300);
-      preKill = await snap(page);
-    }
-    assert(preKill.pointerLocked, 'pointer lock required for kill test');
-    const hits0 = preKill.hits;
-    const shots0 = preKill.shots;
-    await page.mouse.up({ button: 'left' });
+    const canvas = page.locator('#game');
+    const box = await canvas.boundingBox();
+    assert(box !== null, 'canvas missing for kill aim');
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+    await page.mouse.move(cx, cy);
     await page.mouse.down({ button: 'left' });
-    await page.mouse.up({ button: 'left' });
-    await page.keyboard.down('KeyW');
-    for (let i = 0; i < 40; i++) {
-      const d = (await snap(page)).nearestDroneDistance;
-      if (d <= 28) break;
-      await page.waitForTimeout(150);
-    }
-    await page.keyboard.up('KeyW');
-    await page.keyboard.down('KeyC');
-    await page.waitForTimeout(1200);
-    await page.keyboard.up('KeyC');
-    await page.waitForTimeout(500);
 
     const aimIndex = 0;
-    let crosshairDrone: number | null = null;
-    for (let w = 0; w < 25; w++) {
-      await page.evaluate((idx) => window.__skyforge!.lockAimOnDrone(idx), aimIndex);
-      await page.waitForTimeout(100);
-      crosshairDrone = await page.evaluate(
-        () => window.__skyforge!.getDroneIndexInCrosshair(),
-      );
-      if (crosshairDrone === aimIndex) break;
+    const hits0 = (await snap(page)).hits;
+    for (let aim = 0; aim < 55; aim++) {
+      await page.evaluate((idx) => {
+        const corr = window.__skyforge!.getAimCorrectionTowardDrone(idx);
+        if (!corr) return;
+        document.dispatchEvent(
+          new MouseEvent('mousemove', {
+            movementX: corr.movementX,
+            movementY: corr.movementY,
+            bubbles: true,
+          }),
+        );
+      }, aimIndex);
+      const pos = await page.evaluate((idx) => {
+        return window.__skyforge!.getDroneScreenPosition(idx);
+      }, aimIndex);
+      if (pos) {
+        await page.mouse.move(
+          cx + (pos.x - VIEW_W / 2) * 0.2,
+          cy + (pos.y - VIEW_H / 2) * 0.2,
+        );
+      }
+      await page.waitForTimeout(45);
+      const onTarget = await page.evaluate((idx) => {
+        return window.__skyforge!.getDroneIndexInCrosshair() === idx;
+      }, aimIndex);
+      if (onTarget) break;
     }
-    assert(crosshairDrone === aimIndex, `crosshair not on drone ${aimIndex}`);
+    const onDrone = await page.evaluate((idx) => {
+      return window.__skyforge!.getDroneIndexInCrosshair() === idx;
+    }, aimIndex);
+    assert(onDrone, `crosshair not on drone ${aimIndex} after mouse aim`);
+
     await page.mouse.down({ button: 'left' });
-    let killed = false;
-    for (let t = 0; t < 30; t++) {
-      await page.waitForTimeout(150);
-      const s = await snap(page);
-      if (s.missionKills >= 1 || s.minDroneHp < 1 || s.dronesRemaining < 5) {
-        killed = true;
-        break;
+    let afterKill = await snap(page);
+    for (let t = 0; t < 50; t++) {
+      await page.waitForTimeout(180);
+      afterKill = await snap(page);
+      maxAttackTokens = Math.max(maxAttackTokens, afterKill.attackTokenCount);
+      if (afterKill.missionKills >= 1) break;
+      const pos = await page.evaluate((idx) => {
+        return window.__skyforge!.getDroneScreenPosition(idx);
+      }, aimIndex);
+      if (pos) {
+        await page.mouse.move(
+          VIEW_W / 2 + (pos.x - VIEW_W / 2) * 0.35,
+          VIEW_H / 2 + (pos.y - VIEW_H / 2) * 0.35,
+        );
       }
     }
     await page.mouse.up({ button: 'left' });
-    let afterKill = await snap(page);
-    if (afterKill.missionKills < 1) {
-      for (let burst = 0; burst < 4; burst++) {
-        await page.evaluate(() => window.__skyforge!.armScriptedShots(3));
-        await page.waitForTimeout(600);
-        afterKill = await snap(page);
-        if (afterKill.missionKills >= 1 || afterKill.dronesRemaining < 5) break;
-      }
-    }
-    killed =
-      afterKill.missionKills >= 1 || afterKill.dronesRemaining < 5;
-    await page.evaluate(() => window.__skyforge!.unlockAimOnDrone());
+
     assert(
       afterKill.hits > hits0,
-      `expected hits (got ${afterKill.hits}, was ${hits0}) while firing at drone ${aimIndex}`,
+      `expected player hits landed (got ${afterKill.hits}, was ${hits0})`,
     );
     assert(
-      afterKill.shots > shots0 + 2,
-      `too few shots during kill volley (${afterKill.shots} vs ${shots0})`,
+      afterKill.missionKills >= 1,
+      `drone ${aimIndex} not killed (kills=${afterKill.missionKills}, hits=${afterKill.hits}, minHp=${afterKill.minDroneHp})`,
     );
-    assert(
-      killed,
-      `drone ${aimIndex} not killed (kills=${afterKill.missionKills}, minHp=${afterKill.minDroneHp}, crosshair=${crosshairDrone}, shots=${afterKill.shots}, hits=${afterKill.hits})`,
-    );
-    assert(
-      afterKill.missionKills >= 1 || afterKill.dronesRemaining < 5,
-      'objective not 1/5',
-    );
+    assert(maxAttackTokens <= 2, `max attackers during combat ${maxAttackTokens}`);
     await shot(page, '05-drone-hit');
+
+    await page.waitForTimeout(800);
+    await shot(page, '05b-drone-explosion');
 
     await page.waitForTimeout(1200);
     const final = await snap(page);

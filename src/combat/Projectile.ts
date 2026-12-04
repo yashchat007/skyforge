@@ -46,6 +46,7 @@ export class ProjectilePool {
   private readonly playerTrailMat: THREE.LineBasicMaterial;
   private readonly enemyTrailMat: THREE.LineBasicMaterial;
   private hitCounter = 0;
+  private playerLandedHitCounter = 0;
   private enemyShotsFired = 0;
   private readonly lastHitPoint = new THREE.Vector3();
   private lastHitValid = false;
@@ -169,6 +170,10 @@ export class ProjectilePool {
     return this.hitCounter;
   }
 
+  getPlayerLandedHitCount(): number {
+    return this.playerLandedHitCounter;
+  }
+
   getEnemyShotsFired(): number {
     return this.enemyShotsFired;
   }
@@ -185,6 +190,7 @@ export class ProjectilePool {
 
   resetHitCount(): void {
     this.hitCounter = 0;
+    this.playerLandedHitCounter = 0;
   }
 
   clearAllActive(): void {
@@ -194,6 +200,7 @@ export class ProjectilePool {
       }
     }
     this.hitCounter = 0;
+    this.playerLandedHitCounter = 0;
     this.lastHitValid = false;
   }
 
@@ -344,6 +351,9 @@ export class ProjectilePool {
     this.lastHitValid = true;
     this.impactFx.spawn(hit.point);
     this.hitCounter += 1;
+    if (hit.faction === 'player' && this.factions.get(hit.collider) === 'drone') {
+      this.playerLandedHitCounter += 1;
+    }
     const body = hit.collider.parent();
     const applyImpulse = body !== null && body.isDynamic();
     const listener = this.registry.resolve(hit.collider);
