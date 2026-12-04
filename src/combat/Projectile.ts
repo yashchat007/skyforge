@@ -46,6 +46,7 @@ export class ProjectilePool {
   private readonly playerTrailMat: THREE.LineBasicMaterial;
   private readonly enemyTrailMat: THREE.LineBasicMaterial;
   private hitCounter = 0;
+  private enemyShotsFired = 0;
   private readonly lastHitPoint = new THREE.Vector3();
   private lastHitValid = false;
 
@@ -168,6 +169,10 @@ export class ProjectilePool {
     return this.hitCounter;
   }
 
+  getEnemyShotsFired(): number {
+    return this.enemyShotsFired;
+  }
+
   getLastHitPoint(out: THREE.Vector3): boolean {
     if (!this.lastHitValid) return false;
     out.copy(this.lastHitPoint);
@@ -248,6 +253,9 @@ export class ProjectilePool {
     this.updateTrail(slot);
     slot.excludeCollider = excludeCollider;
     slot.excludeBody = excludeBody;
+    if (faction === 'enemy') {
+      this.enemyShotsFired += 1;
+    }
     return true;
   }
 

@@ -179,7 +179,7 @@ async function testCutThrustGravity(): Promise<boolean> {
 
 async function testCoastAfterThrust(): Promise<boolean> {
   const ctx = await createSim();
-  const yaw = -Math.PI / 2;
+  const yaw = Math.PI / 2;
   ctx.player.setTestState(-90, 40, 0, 0, 0, 0, 40);
   ctx.input.setKey(keys.forward, true);
   const thrustSteps = stepsForDuration(4.5);
@@ -213,7 +213,7 @@ async function testCoastAfterThrust(): Promise<boolean> {
 
 async function measureTerminalSpeed(boost: boolean): Promise<number> {
   const ctx = await createSim();
-  const laneYaw = -Math.PI / 2;
+  const laneYaw = Math.PI / 2;
   ctx.player.setTestState(-90, 40, 0, 0, 0, 0, 40);
   if (boost) {
     ctx.input.setKey(keys.boost, true);
@@ -404,6 +404,7 @@ async function testReleaseDecel(): Promise<boolean> {
 async function testDescendThenBackTravel(): Promise<boolean> {
   const ctx = await createSim();
   const yaw = config.player.spawnYaw;
+  ctx.player.setTestState(0, 22, 48, 0, 0, 0, 22);
   const start = ctx.player.physicsPosition.clone();
   ctx.input.setKey(keys.descend, true);
   for (let i = 0; i < stepsForDuration(4); i++) {
@@ -414,9 +415,10 @@ async function testDescendThenBackTravel(): Promise<boolean> {
   for (let i = 0; i < stepsForDuration(2); i++) {
     stepFixed(ctx, yaw);
   }
-  const dist = ctx.player.physicsPosition.distanceTo(start);
+  const end = ctx.player.physicsPosition;
+  const horiz = Math.hypot(end.x - start.x, end.z - start.z);
   ctx.physics.dispose();
-  return dist >= 15;
+  return horiz >= 15;
 }
 
 async function testBackwardCameraStaysInArena(): Promise<boolean> {
@@ -518,7 +520,7 @@ async function main(): Promise<void> {
     pass: await testReleaseDecel(),
   });
   results.push({
-    name: '11 C 4s + S 2s travel >= 15m',
+    name: '11 C 4s + S 2s horiz travel >= 15m',
     pass: await testDescendThenBackTravel(),
   });
   results.push({

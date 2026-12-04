@@ -13,8 +13,9 @@ export class Input implements FireInput {
   readonly mouseDelta = { x: 0, y: 0 };
   pointerLocked = false;
   private fireDown = false;
+  /** True only after LMB released at least once while pointer-locked. */
+  private fireArmed = false;
   private allowPointerLockRequest = true;
-  private suppressFireFrames = 0;
   private ignoreNextMouseMove = false;
   private readonly mouseClamp = config.input.mouseDeltaClamp;
 
@@ -55,9 +56,10 @@ export class Input implements FireInput {
     this.pointerLocked = document.pointerLockElement === this.canvas;
     if (!this.pointerLocked) {
       this.fireDown = false;
+      this.fireArmed = false;
     } else if (!wasLocked) {
-      this.suppressFireFrames = 2;
       this.fireDown = false;
+      this.fireArmed = false;
       this.ignoreNextMouseMove = true;
       this.mouseDelta.x = 0;
       this.mouseDelta.y = 0;
@@ -105,22 +107,28 @@ export class Input implements FireInput {
 
   private readonly onMouseDown = (e: MouseEvent): void => {
     if (e.button !== 0) return;
-    if (!this.pointerLocked) return;
-    if (this.suppressFireFrames > 0) return;
+    if (!this.pointerLocked) {
+      this.fireDown = false;
+      if (this.allowPointerLockRequest) {
+        void this.canvas.requestPointerLock();
+      }
+      return;
+    }
+    if (!this.fireArmed) return;
     this.fireDown = true;
   };
 
   private readonly onMouseUp = (e: MouseEvent): void => {
     if (e.button === 0) {
       this.fireDown = false;
+      if (this.pointerLocked) {
+        this.fireArmed = true;
+      }
     }
   };
 
   /** Clear latched key presses after the sim consumed at least one fixed step. */
   endFrame(fixedStepsRan: number): void {
-    if (this.suppressFireFrames > 0) {
-      this.suppressFireFrames -= 1;
-    }
     if (fixedStepsRan > 0) {
       this.pressed.clear();
     }
@@ -145,6 +153,7 @@ export class Input implements FireInput {
   setFireDownForTest(down: boolean): void {
     this.fireDown = down;
     this.pointerLocked = true;
+    this.fireArmed = true;
   }
 
   consumeMouseDelta(): { x: number; y: number } {

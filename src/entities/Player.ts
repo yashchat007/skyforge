@@ -540,7 +540,7 @@ export class Player implements HitListener {
     this.accel.copy(acceleration);
 
     this.velocity.addScaledVector(acceleration, dt);
-    this.updateHeading(dt);
+    this.updateHeading(dt, cameraYaw, input);
 
     let maxImpact = 0;
     this.integrateMotion(dt, (impact) => {
@@ -643,11 +643,20 @@ export class Player implements HitListener {
     return force;
   }
 
-  private updateHeading(dt: number): void {
-    const hSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+  private updateHeading(dt: number, cameraYaw: number, input: PlayerInput): void {
+    const hasMove =
+      input.isDown(keys.forward) ||
+      input.isDown(keys.back) ||
+      input.isDown(keys.left) ||
+      input.isDown(keys.right);
     let targetYaw = this.facingYaw;
-    if (hSpeed > f.visual.headingMinSpeed) {
-      targetYaw = Math.atan2(this.velocity.x, this.velocity.z);
+    if (hasMove) {
+      targetYaw = cameraYaw;
+    } else {
+      const hSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+      if (hSpeed > f.visual.headingMinSpeed) {
+        targetYaw = Math.atan2(this.velocity.x, this.velocity.z);
+      }
     }
     const t = 1 - Math.exp(-f.visual.headingSmoothing * dt);
     this.facingYaw = lerpAngle(this.facingYaw, targetYaw, t);
@@ -676,18 +685,22 @@ export class Player implements HitListener {
     input: PlayerInput,
     cameraYaw: number,
   ): { x: number; z: number } {
-    let fx = 0;
-    let fz = 0;
-    if (input.isDown(keys.forward)) fz -= 1;
-    if (input.isDown(keys.back)) fz += 1;
-    if (input.isDown(keys.left)) fx -= 1;
-    if (input.isDown(keys.right)) fx += 1;
+    let forward = 0;
+    let strafe = 0;
+    if (input.isDown(keys.forward)) forward += 1;
+    if (input.isDown(keys.back)) forward -= 1;
+    if (input.isDown(keys.right)) strafe += 1;
+    if (input.isDown(keys.left)) strafe -= 1;
 
     const sin = Math.sin(cameraYaw);
     const cos = Math.cos(cameraYaw);
-    this.moveInputScratch.x = fx * cos + fz * sin;
-    this.moveInputScratch.z = -fx * sin + fz * cos;
+    this.moveInputScratch.x = forward * sin + strafe * -cos;
+    this.moveInputScratch.z = forward * cos + strafe * sin;
     return this.moveInputScratch;
+  }
+
+  getHorizontalSpeed(): number {
+    return Math.hypot(this.velocity.x, this.velocity.z);
   }
 
   private integrateMotion(

@@ -63,9 +63,11 @@ export class DroneMarkers {
     });
     const label = document.createElement('div');
     Object.assign(label.style, {
-      font: '11px/1 ui-monospace, SFMono-Regular, Menlo, monospace',
-      color: '#ffb4b4',
-      textShadow: '0 1px 3px rgba(0,0,0,0.9)',
+      font: '13px/1.15 ui-monospace, SFMono-Regular, Menlo, monospace',
+      fontWeight: '600',
+      color: '#ffc8c8',
+      textShadow:
+        '0 0 2px #000, 0 0 4px #000, 1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000',
       transform: 'none',
     });
     root.append(arrow, label);

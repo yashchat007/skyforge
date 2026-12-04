@@ -101,8 +101,8 @@ async function createHarness(missionDef: MissionDef): Promise<Harness> {
     events,
     0,
   );
-  const camera = new FollowCamera(1.6);
-  camera.setAspect(1);
+  const camera = new FollowCamera(16 / 9);
+  camera.setAspect(16 / 9);
   const repulsor = new Repulsor(player, camera, physics, projectiles);
   const lifecycle = new PlayerLifecycle(player, drones, () => {});
   lifecycle.setAutoRespawn(false);

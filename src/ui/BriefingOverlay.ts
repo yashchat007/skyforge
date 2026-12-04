@@ -9,9 +9,14 @@ export class BriefingOverlay {
   constructor() {
     const root = document.createElement('div');
     root.id = 'mission-briefing';
-    Object.assign(root.style, { ...missionPanelStyle, cursor: 'default' });
+    Object.assign(root.style, {
+      ...missionPanelStyle,
+      background: 'transparent',
+      pointerEvents: 'none',
+      cursor: 'default',
+    });
     const card = document.createElement('div');
-    Object.assign(card.style, missionCardStyle);
+    Object.assign(card.style, { ...missionCardStyle, pointerEvents: 'auto' });
     const titleEl = document.createElement('h1');
     Object.assign(titleEl.style, {
       fontSize: '22px',

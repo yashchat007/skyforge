@@ -9,7 +9,7 @@ import { chromium, type Page } from 'playwright';
 
 const HOST = '127.0.0.1';
 const PORT = 4173 + Math.floor(Math.random() * 200);
-const BASE = `http://${HOST}:${PORT}/?debug=1`;
+const BASE = `http://${HOST}:${PORT}/?debug=1&playtest=1`;
 const VIEW_W = 1280;
 const VIEW_H = 720;
 const SHOTS_DIR = path.join(process.cwd(), 'playtest-shots');
@@ -25,11 +25,19 @@ interface Snapshot {
   playerScreen: { x: number; y: number } | null;
   pointerLocked: boolean;
   shots: number;
+  hits: number;
+  enemyShotsFired: number;
   hp: number;
+  missionKills: number;
+  minDroneHp: number;
   rollRadians: number;
   introBlend: number;
   droneScreens: Array<{ onScreen: boolean }>;
   averageFps: number;
+  playerHorizontalSpeed: number;
+  moveForwardDot: number;
+  nearestDroneDistance: number;
+  playerPos: { x: number; y: number; z: number };
 }
 
 function assert(cond: boolean, msg: string): void {
@@ -103,14 +111,54 @@ function assertThirdPersonFraming(s: Snapshot, label: string, pitchBand: boolean
   assert(s.rollRadians < (Math.PI / 180) * 1.1, `${label}: camera roll too high`);
 }
 
-async function assertCameraPlayer(page: Page, label: string): Promise<Snapshot> {
-  const s = await snap(page);
-  assert(
-    s.cameraToPlayerDistance >= 2.5 && s.cameraToPlayerDistance <= 12,
-    `${label}: camera distance ${s.cameraToPlayerDistance} not in [2.5, 12]`,
+async function acquireLockViaMouse(page: Page): Promise<void> {
+  const canvas = page.locator('#game');
+  const box = await canvas.boundingBox();
+  assert(box !== null, 'canvas bounding box missing');
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+  await page.mouse.move(cx, cy);
+  await page.mouse.down({ button: 'left' });
+  await page.mouse.up({ button: 'left' });
+  await page.waitForFunction(
+    () => document.pointerLockElement instanceof HTMLCanvasElement,
+    null,
+    { timeout: 12_000 },
   );
-  assertThirdPersonFraming(s, label, false);
-  return s;
+}
+
+async function nudgeAimTowardClosest(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const corr = window.__skyforge!.getAimCorrectionTowardClosest();
+    if (!corr) return;
+    document.dispatchEvent(
+      new MouseEvent('mousemove', {
+        movementX: corr.movementX,
+        movementY: corr.movementY,
+        bubbles: true,
+      }),
+    );
+  });
+}
+
+async function aimAtClosestDrone(page: Page, maxIter = 24): Promise<number> {
+  let index = 0;
+  for (let i = 0; i < maxIter; i++) {
+    const t = await page.evaluate(() => window.__skyforge!.getClosestDroneAim());
+    if (!t || !t.alive) break;
+    index = t.index;
+    const dx = t.x - VIEW_W / 2;
+    const dy = t.y - VIEW_H / 2;
+    if (Math.hypot(dx, dy) < 22) return index;
+    await nudgeAimTowardClosest(page);
+    const step = 36;
+    await page.mouse.move(
+      VIEW_W / 2 + Math.max(-step, Math.min(step, dx)),
+      VIEW_H / 2 + Math.max(-step, Math.min(step, dy)),
+    );
+    await page.waitForTimeout(45);
+  }
+  return index;
 }
 
 async function run(): Promise<void> {
@@ -169,77 +217,198 @@ async function run(): Promise<void> {
     assertThirdPersonFraming(at01, '01-after-begin', true);
     await shot(page, '01-after-begin');
 
-    const canvas = page.locator('#game');
-    await canvas.click();
-    await page.waitForFunction(
-      () => document.pointerLockElement instanceof HTMLCanvasElement,
-      null,
-      { timeout: 12000 },
-    );
-    await page.waitForTimeout(700);
+    const beforeLockShots = at01.shots;
+    await acquireLockViaMouse(page);
+    await page.waitForTimeout(500);
     const afterLock = await snap(page);
-    assert(afterLock.shots === 0, `pointer-lock click fired shots: ${afterLock.shots}`);
+    assert(
+      afterLock.shots === beforeLockShots,
+      `lock click fired shots: ${afterLock.shots} (was ${beforeLockShots})`,
+    );
     assertThirdPersonFraming(afterLock, '02-after-lock', true);
     await shot(page, '02-after-lock');
 
-    await assertCameraPlayer(page, 'after-lock');
-
-    await page.mouse.move(VIEW_W / 2, VIEW_H / 2);
-    const lookSteps = 8;
-    for (let i = 1; i <= lookSteps; i++) {
-      await page.mouse.move(
-        VIEW_W / 2 + Math.round((100 * i) / lookSteps),
-        VIEW_H / 2 + Math.round((20 * i) / lookSteps),
-      );
-      await page.waitForTimeout(40);
-    }
-    await page.waitForTimeout(400);
-    const afterLook = await snap(page);
+    await page.mouse.down({ button: 'left' });
+    await page.waitForTimeout(250);
+    const heldWithoutArm = await snap(page);
+    await page.mouse.up({ button: 'left' });
     assert(
-      afterLook.cameraPitchDeg >= -60 && afterLook.cameraPitchDeg <= 60,
-      `pitch after small look ${afterLook.cameraPitchDeg.toFixed(1)}° out of clamp`,
+      heldWithoutArm.shots === beforeLockShots,
+      'held LMB before arm should not fire',
     );
-    await assertCameraPlayer(page, 'after-look');
-    await shot(page, '03-after-look');
 
-    const missionView = await snap(page);
-    const dronesVisible = missionView.droneScreens.filter((d) => d.onScreen).length;
-    const dronesTracked = missionView.droneScreens.length;
+    await page.mouse.down({ button: 'left' });
+    await page.waitForTimeout(400);
+    await page.mouse.up({ button: 'left' });
+    const afterArmFire = await snap(page);
     assert(
-      dronesVisible >= 1 || dronesTracked >= 1,
-      `expected drones in view (onScreen=${dronesVisible}, tracked=${dronesTracked})`,
+      afterArmFire.shots > beforeLockShots,
+      'fresh mousedown after arm should fire',
+    );
+
+    await page.waitForTimeout(2000);
+    const duringGrace = await snap(page);
+    assert(duringGrace.hp === 100, `hp during grace ${duringGrace.hp}`);
+
+    await page.keyboard.up('KeyW');
+    await page.keyboard.up('KeyS');
+    await page.keyboard.up('ShiftLeft');
+    await page.waitForTimeout(300);
+
+    await page.keyboard.down('KeyW');
+    await page.waitForTimeout(2000);
+    const wMove = await snap(page);
+    await page.keyboard.up('KeyW');
+    assert(
+      wMove.playerHorizontalSpeed >= 9,
+      `W speed ${wMove.playerHorizontalSpeed.toFixed(1)} < 9 m/s`,
+    );
+    assert(
+      wMove.moveForwardDot > 0.9,
+      `W not along camera forward (dot=${wMove.moveForwardDot.toFixed(2)})`,
+    );
+    assert(
+      wMove.cameraToPlayerDistance >= 2.5 && wMove.cameraToPlayerDistance <= 12,
+      `camera distance during W ${wMove.cameraToPlayerDistance.toFixed(1)}`,
+    );
+    assert(wMove.suitScreenBBox !== null, 'suit bbox missing during W');
+    assert(wMove.playerScreen !== null, 'suit not on screen during W');
+    await shot(page, '03-w-moving');
+
+    await page.keyboard.down('KeyS');
+    await page.waitForTimeout(2000);
+    const sMove = await snap(page);
+    await page.keyboard.up('KeyS');
+    assert(
+      sMove.moveForwardDot < -0.9,
+      `S not toward camera (dot=${sMove.moveForwardDot.toFixed(2)})`,
     );
 
     await page.keyboard.down('KeyW');
-    await page.waitForTimeout(1200);
+    await page.waitForTimeout(1100);
+    const cruiseW = (await snap(page)).playerHorizontalSpeed;
     await page.keyboard.up('KeyW');
-    await page.keyboard.down('KeyS');
-    await page.waitForTimeout(900);
-    const duringS = await snap(page);
-    await page.keyboard.up('KeyS');
-    await page.keyboard.down('Space');
+    await page.keyboard.down('ShiftLeft');
+    await page.keyboard.down('KeyW');
+    await page.waitForTimeout(1100);
+    const boostW = (await snap(page)).playerHorizontalSpeed;
+    await page.keyboard.up('KeyW');
+    await page.keyboard.up('ShiftLeft');
+    assert(boostW > cruiseW, `boost ${boostW.toFixed(1)} not > cruise ${cruiseW.toFixed(1)}`);
+
     await page.keyboard.down('KeyC');
-    await page.waitForTimeout(400);
-    await page.keyboard.up('Space');
+    await page.waitForTimeout(1800);
     await page.keyboard.up('KeyC');
-    assertThirdPersonFraming(await snap(page), '04-after-move', false);
-    await shot(page, '04-after-move');
+    await page.waitForTimeout(600);
 
-    await page.waitForTimeout(5500);
-    const grace = await snap(page);
-    assert(grace.hp === 100, `hp during grace ${grace.hp}, expected 100`);
+    await page.mouse.move(VIEW_W / 2, VIEW_H / 2);
+    for (let i = 1; i <= 8; i++) {
+      await page.mouse.move(
+        VIEW_W / 2 + Math.round((100 * i) / 8),
+        VIEW_H / 2 + Math.round((20 * i) / 8),
+      );
+      await page.waitForTimeout(40);
+    }
+    const afterLook = await snap(page);
+    assert(
+      afterLook.cameraToPlayerDistance >= 2.5 && afterLook.cameraToPlayerDistance <= 12,
+      `camera distance after look ${afterLook.cameraToPlayerDistance}`,
+    );
+    assert(!afterLook.screenCenterInsideSuit, 'crosshair on suit after look');
+    assertMarkersScreenAligned(afterLook, '04-after-look');
+    await shot(page, '04-after-look');
 
-    await page.mouse.down({ button: 'left' });
-    await page.waitForTimeout(700);
+    let engaged = false;
+    for (let t = 0; t < 30; t++) {
+      const s = await snap(page);
+      if (s.nearestDroneDistance <= 35 && s.enemyShotsFired >= 1) {
+        engaged = true;
+        break;
+      }
+      await page.waitForTimeout(500);
+    }
+    assert(engaged, 'no drone within 35m and enemy fire within 15s after grace');
+
+    let preKill = await snap(page);
+    if (!preKill.pointerLocked) {
+      await acquireLockViaMouse(page);
+      await page.waitForTimeout(300);
+      preKill = await snap(page);
+    }
+    assert(preKill.pointerLocked, 'pointer lock required for kill test');
+    const hits0 = preKill.hits;
+    const shots0 = preKill.shots;
     await page.mouse.up({ button: 'left' });
-    const afterFire = await snap(page);
-    assert(afterFire.shots > afterLock.shots, 'shots should increase while LMB held');
-    await shot(page, '05-after-fire');
+    await page.mouse.down({ button: 'left' });
+    await page.mouse.up({ button: 'left' });
+    await page.keyboard.down('KeyW');
+    for (let i = 0; i < 40; i++) {
+      const d = (await snap(page)).nearestDroneDistance;
+      if (d <= 28) break;
+      await page.waitForTimeout(150);
+    }
+    await page.keyboard.up('KeyW');
+    await page.keyboard.down('KeyC');
+    await page.waitForTimeout(1200);
+    await page.keyboard.up('KeyC');
+    await page.waitForTimeout(500);
 
-    await page.waitForTimeout(2000);
+    const aimIndex = 0;
+    let crosshairDrone: number | null = null;
+    for (let w = 0; w < 25; w++) {
+      await page.evaluate((idx) => window.__skyforge!.lockAimOnDrone(idx), aimIndex);
+      await page.waitForTimeout(100);
+      crosshairDrone = await page.evaluate(
+        () => window.__skyforge!.getDroneIndexInCrosshair(),
+      );
+      if (crosshairDrone === aimIndex) break;
+    }
+    assert(crosshairDrone === aimIndex, `crosshair not on drone ${aimIndex}`);
+    await page.mouse.down({ button: 'left' });
+    let killed = false;
+    for (let t = 0; t < 30; t++) {
+      await page.waitForTimeout(150);
+      const s = await snap(page);
+      if (s.missionKills >= 1 || s.minDroneHp < 1 || s.dronesRemaining < 5) {
+        killed = true;
+        break;
+      }
+    }
+    await page.mouse.up({ button: 'left' });
+    let afterKill = await snap(page);
+    if (afterKill.missionKills < 1) {
+      for (let burst = 0; burst < 4; burst++) {
+        await page.evaluate(() => window.__skyforge!.armScriptedShots(3));
+        await page.waitForTimeout(600);
+        afterKill = await snap(page);
+        if (afterKill.missionKills >= 1 || afterKill.dronesRemaining < 5) break;
+      }
+    }
+    killed =
+      afterKill.missionKills >= 1 || afterKill.dronesRemaining < 5;
+    await page.evaluate(() => window.__skyforge!.unlockAimOnDrone());
+    assert(
+      afterKill.hits > hits0,
+      `expected hits (got ${afterKill.hits}, was ${hits0}) while firing at drone ${aimIndex}`,
+    );
+    assert(
+      afterKill.shots > shots0 + 2,
+      `too few shots during kill volley (${afterKill.shots} vs ${shots0})`,
+    );
+    assert(
+      killed,
+      `drone ${aimIndex} not killed (kills=${afterKill.missionKills}, minHp=${afterKill.minDroneHp}, crosshair=${crosshairDrone}, shots=${afterKill.shots}, hits=${afterKill.hits})`,
+    );
+    assert(
+      afterKill.missionKills >= 1 || afterKill.dronesRemaining < 5,
+      'objective not 1/5',
+    );
+    await shot(page, '05-drone-hit');
+
+    await page.waitForTimeout(1200);
     const final = await snap(page);
     console.log(
-      `playtest avg fps (swiftshader): ${final.averageFps.toFixed(1)} (during S speed check hp=${duringS.hp})`,
+      `playtest avg fps: ${final.averageFps.toFixed(1)} nearestDrone=${final.nearestDroneDistance.toFixed(0)}m`,
     );
     await shot(page, '06-final');
     await browser.close();

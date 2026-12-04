@@ -1,9 +1,14 @@
 import * as THREE from 'three';
+import { config } from '../config';
 import type { Game } from '../core/Game';
 
 export interface SkyforgePlaytestSnapshot {
   cameraPos: { x: number; y: number; z: number };
   playerPos: { x: number; y: number; z: number };
+  playerVel: { x: number; y: number; z: number };
+  cameraForwardFlat: { x: number; z: number };
+  moveForwardDot: number;
+  playerHorizontalSpeed: number;
   cameraToPlayerDistance: number;
   cameraPitchDeg: number;
   cameraHeightAbovePlayer: number;
@@ -15,8 +20,14 @@ export interface SkyforgePlaytestSnapshot {
   playerScreen: { x: number; y: number } | null;
   pointerLocked: boolean;
   shots: number;
+  hits: number;
+  enemyShotsFired: number;
   hp: number;
+  missionKills: number;
+  missionTotal: number;
   dronesRemaining: number;
+  nearestDroneDistance: number;
+  minDroneHp: number;
   averageFps: number;
   rollRadians: number;
   introBlend: number;
@@ -28,6 +39,7 @@ export function installPlaytestApi(game: Game): void {
   const projScreen = new THREE.Matrix4();
   const worldPos = new THREE.Vector3();
   const fwd = new THREE.Vector3();
+  const vel = new THREE.Vector3();
   const dronesOnScreen: SkyforgePlaytestSnapshot['droneScreens'] = [];
   const suitSamples: THREE.Vector3[] = [
     new THREE.Vector3(),
@@ -101,6 +113,17 @@ export function installPlaytestApi(game: Game): void {
         cy <= suitScreenBBox.maxY;
 
       cam.getWorldDirection(fwd);
+      const horizLen = Math.hypot(fwd.x, fwd.z) || 1;
+      const cameraForwardFlat = { x: fwd.x / horizLen, z: fwd.z / horizLen };
+
+      vel.copy(player.velocity);
+      const playerHorizontalSpeed = Math.hypot(vel.x, vel.z);
+      const moveForwardDot =
+        playerHorizontalSpeed > 0.01
+          ? (vel.x * cameraForwardFlat.x + vel.z * cameraForwardFlat.z) /
+            playerHorizontalSpeed
+          : 0;
+
       const horizonWorld = new THREE.Vector3(
         cam.position.x + fwd.x * 400,
         cam.position.y,
@@ -116,11 +139,14 @@ export function installPlaytestApi(game: Game): void {
       }
 
       dronesOnScreen.length = 0;
+      let nearestDroneDistance = Infinity;
       const list = game.drones.dronesList();
       for (const drone of list) {
         if (!drone.isAlive()) continue;
         const p = drone.physicsPosition.clone();
         p.y += 0.5;
+        const dWorld = player.renderPosition.distanceTo(drone.physicsPosition);
+        nearestDroneDistance = Math.min(nearestDroneDistance, dWorld);
         const dClip = p.project(cam);
         const onScreen =
           dClip.z > -1 &&
@@ -134,6 +160,16 @@ export function installPlaytestApi(game: Game): void {
           dist: cam.position.distanceTo(p),
         });
       }
+      if (nearestDroneDistance === Infinity) nearestDroneDistance = 999;
+
+      let minDroneHp = Infinity;
+      for (const drone of list) {
+        if (!drone.isAlive()) continue;
+        minDroneHp = Math.min(minDroneHp, drone.getHpForTest());
+      }
+      if (minDroneHp === Infinity) minDroneHp = -1;
+
+      const prog = game.mission.getDestroyProgress();
 
       return {
         cameraPos: {
@@ -146,6 +182,10 @@ export function installPlaytestApi(game: Game): void {
           y: player.renderPosition.y,
           z: player.renderPosition.z,
         },
+        playerVel: { x: vel.x, y: vel.y, z: vel.z },
+        cameraForwardFlat,
+        moveForwardDot,
+        playerHorizontalSpeed,
         cameraToPlayerDistance: game.camera.getDistanceToPlayer(player),
         cameraPitchDeg: game.camera.getViewPitchDegrees(),
         cameraHeightAbovePlayer: game.camera.getHeightAbovePlayer(player),
@@ -157,12 +197,187 @@ export function installPlaytestApi(game: Game): void {
         playerScreen,
         pointerLocked: game.input.pointerLocked,
         shots: game.repulsor.getShotsFired(),
+        hits: game.projectiles.getHitCount(),
+        enemyShotsFired: game.projectiles.getEnemyShotsFired(),
         hp: player.getHp(),
+        missionKills: prog.current,
+        missionTotal: prog.total,
         dronesRemaining: game.drones.getAliveCount(),
+        nearestDroneDistance,
+        minDroneHp,
         averageFps: fpsAccum > 0 ? fpsFrames / fpsAccum : 0,
         rollRadians: game.camera.getRollRadians(),
         introBlend: game.camera.getIntroBlend(),
         droneScreens: [...dronesOnScreen],
+      };
+    },
+    /** Playtest harness: snap view toward a living drone (defaults to closest). */
+    lockAimOnDrone(index: number): void {
+      game.playtestAimDroneIndex = index;
+    },
+
+    unlockAimOnDrone(): void {
+      game.playtestAimDroneIndex = -1;
+    },
+
+    armScriptedShots(count: number): void {
+      game.armPlaytestScriptedShots(count);
+    },
+
+    getDroneIndexInCrosshair(): number | null {
+      const cam = game.camera.camera;
+      const origin = cam.position.clone();
+      const dir = new THREE.Vector3();
+      cam.getWorldDirection(dir);
+      const list = game.drones.dronesList();
+      let bestIdx: number | null = null;
+      let bestT = Infinity;
+      for (let i = 0; i < list.length; i++) {
+        const drone = list[i]!;
+        if (!drone.isAlive()) continue;
+        const center = drone.physicsPosition.clone();
+        center.y += 0.35;
+        const to = center.sub(origin);
+        const t = to.dot(dir);
+        if (t < 0 || t > config.repulsor.aimMaxDistance) continue;
+        const closest = origin.clone().addScaledVector(dir, t);
+        if (closest.distanceTo(drone.physicsPosition) < 1.2 && t < bestT) {
+          bestT = t;
+          bestIdx = i;
+        }
+      }
+      return bestIdx;
+    },
+
+    snapViewOntoDrone(index = -1): boolean {
+      const list = game.drones.dronesList();
+      let target: THREE.Vector3 | null = null;
+      if (index >= 0 && list[index]?.isAlive()) {
+        target = list[index]!.physicsPosition.clone();
+        target.y += 0.35;
+      } else {
+        const playerPos = game.player.renderPosition;
+        let best = Infinity;
+        for (const drone of list) {
+          if (!drone.isAlive()) continue;
+          const d = playerPos.distanceTo(drone.physicsPosition);
+          if (d < best) {
+            best = d;
+            target = drone.physicsPosition.clone();
+            target.y += 0.35;
+          }
+        }
+      }
+      if (!target) return false;
+      const camPos = game.camera.camera.position;
+      const to = target.sub(camPos);
+      const horiz = Math.hypot(to.x, to.z);
+      const yaw = Math.atan2(to.x, to.z);
+      const pitch = THREE.MathUtils.clamp(
+        Math.atan2(to.y, horiz),
+        config.camera.pitchMin,
+        config.camera.pitchMax,
+      );
+      game.camera.setTestView(yaw, pitch);
+      game.camera.update(1 / 60, game.player);
+      return true;
+    },
+
+    getAimCorrectionTowardClosest(): {
+      movementX: number;
+      movementY: number;
+    } | null {
+      const list = game.drones.dronesList();
+      const playerPos = game.player.renderPosition;
+      let target: THREE.Vector3 | null = null;
+      let best = Infinity;
+      for (const drone of list) {
+        if (!drone.isAlive()) continue;
+        const d = playerPos.distanceTo(drone.physicsPosition);
+        if (d < best) {
+          best = d;
+          target = drone.physicsPosition.clone();
+          target.y += 0.35;
+        }
+      }
+      if (!target) return null;
+
+      const cam = game.camera.camera;
+      cam.getWorldDirection(fwd);
+      const to = target.sub(cam.position);
+      if (to.lengthSq() < 0.01) return null;
+      to.normalize();
+
+      const wishYaw = Math.atan2(to.x, to.z);
+      const currentYaw = game.camera.getYaw();
+      let dy = wishYaw - currentYaw;
+      while (dy > Math.PI) dy -= Math.PI * 2;
+      while (dy < -Math.PI) dy += Math.PI * 2;
+
+      const horiz = Math.hypot(to.x, to.z);
+      const wishPitch = Math.atan2(to.y, horiz);
+      const dp = wishPitch - game.camera.getPitchRadians();
+
+      const sens = config.input.mouseSensitivity;
+      return {
+        movementX: (-dy / sens) * 0.4,
+        movementY: (-dp / sens) * 0.4,
+      };
+    },
+
+    getClosestDroneAim(): {
+      index: number;
+      x: number;
+      y: number;
+      alive: boolean;
+    } | null {
+      const cam = game.camera.camera;
+      const canvas = game.canvas;
+      const playerPos = game.player.renderPosition;
+      const list = game.drones.dronesList();
+      let bestIdx = -1;
+      let bestWorld = Infinity;
+      let bestSx = canvas.clientWidth / 2;
+      let bestSy = canvas.clientHeight / 3;
+      let alive = false;
+      for (let i = 0; i < list.length; i++) {
+        const drone = list[i]!;
+        if (!drone.isAlive()) continue;
+        const d = playerPos.distanceTo(drone.physicsPosition);
+        if (d >= bestWorld) continue;
+        const p = drone.physicsPosition.clone();
+        p.y += 0.35;
+        const clip = p.project(cam);
+        bestWorld = d;
+        bestIdx = i;
+        alive = true;
+        if (clip.z > -1 && clip.z < 1) {
+          bestSx = ((clip.x + 1) * 0.5) * canvas.clientWidth;
+          bestSy = ((-clip.y + 1) * 0.5) * canvas.clientHeight;
+        }
+      }
+      if (bestIdx < 0) return null;
+      return { index: bestIdx, x: bestSx, y: bestSy, alive };
+    },
+
+    getDroneScreenPosition(
+      index: number,
+    ): { x: number; y: number; alive: boolean } | null {
+      const drones = game.drones.dronesList();
+      const drone = drones[index];
+      if (!drone) return null;
+      const cam = game.camera.camera;
+      const canvas = game.canvas;
+      const p = drone.physicsPosition.clone();
+      p.y += 0.35;
+      const clip = p.project(cam);
+      if (clip.z < -1 || clip.z > 1) {
+        return { x: canvas.clientWidth / 2, y: canvas.clientHeight / 3, alive: drone.isAlive() };
+      }
+      return {
+        x: ((clip.x + 1) * 0.5) * canvas.clientWidth,
+        y: ((-clip.y + 1) * 0.5) * canvas.clientHeight,
+        alive: drone.isAlive(),
       };
     },
     tickFrame(dt: number): void {

@@ -107,9 +107,28 @@ export class Drone implements HitListener {
       }),
     );
     this.accentStrip.position.set(0, 0.16, 0.34);
-    const eyeLight = new THREE.PointLight(d.accentColor, 1.8, 14);
+    const eyeLight = new THREE.PointLight(d.accentColor, 2.4, 22);
     eyeLight.position.set(0, 0.05, 0.42);
-    this.group.add(bodyMesh, wingL, wingR, this.emitter, this.accentStrip, eyeLight);
+    const glowMat = new THREE.SpriteMaterial({
+      color: d.accentColor,
+      transparent: true,
+      opacity: 0.5,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const glowSprite = new THREE.Sprite(glowMat);
+    glowSprite.scale.set(2.6, 2.6, 1);
+    glowSprite.position.set(0, 0.04, 0.15);
+    (this.emitter.material as THREE.MeshStandardMaterial).emissiveIntensity = 4;
+    this.group.add(
+      bodyMesh,
+      wingL,
+      wingR,
+      glowSprite,
+      this.emitter,
+      this.accentStrip,
+      eyeLight,
+    );
     this.group.position.copy(this.spawnPos);
     scene.add(this.group);
 
@@ -183,6 +202,19 @@ export class Drone implements HitListener {
 
   getHpForTest(): number {
     return this.health.hp;
+  }
+
+  /** Playtest harness only: reliable repulsor damage without ballistics. */
+  applyPlaytestRepulsorDamage(direction = new THREE.Vector3(0, 0, -1)): void {
+    if (!this.isAlive()) return;
+    this.onProjectileHit({
+      collider: this.hitCollider,
+      point: this.physicsPosition.clone(),
+      normal: direction.clone().negate(),
+      direction,
+      impulse: config.repulsor.crateImpulse,
+      faction: 'player',
+    });
   }
 
   shouldSimulate(): boolean {

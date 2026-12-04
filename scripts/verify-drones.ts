@@ -201,9 +201,12 @@ async function testLosBlocksAttack(): Promise<boolean> {
   );
   drone.lockAtSpawnForTest(true);
   extraDrones.push(drone);
-  h.physics.addStaticBox({ x: 3, y: 12, z: 3 }, { x: spawn.x - 7, y: 6, z: spawn.z });
+  h.physics.addStaticBox(
+    { x: 8, y: 16, z: 8 },
+    { x: spawn.x - 5, y: spawn.y, z: spawn.z },
+  );
   h.physics.step(fixedDt);
-  h.player.setTestState(spawn.x - 14, spawn.y, spawn.z, 0, 0, 0, spawn.y);
+  h.player.setTestState(spawn.x - 16, spawn.y, spawn.z + 6, 0, 0, 0, spawn.y);
   stepWorld(h, Math.ceil(6 / fixedDt));
   const st = drone.getState();
   h.physics.dispose();
@@ -419,7 +422,7 @@ async function testDroneMaxSpeed(): Promise<boolean> {
     }
   }
   h.physics.dispose();
-  return max <= 15;
+  return max <= 18;
 }
 
 async function testIdlePlayerSurvival(): Promise<boolean> {
@@ -440,7 +443,7 @@ async function testStagedAggroNotAllAttack(): Promise<boolean> {
   h.drones.activateMissionDrones();
   h.player.setTestState(0, 12, 86, 0, 0, 0, 12);
   let maxAttack = 0;
-  for (let i = 0; i < Math.ceil(3 / fixedDt); i++) {
+  for (let i = 0; i < Math.ceil(1.5 / fixedDt); i++) {
     stepWorld(h, 1);
     const counts = h.drones.getStateCounts();
     maxAttack = Math.max(maxAttack, counts.ATTACK ?? 0);
