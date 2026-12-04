@@ -5,6 +5,7 @@ import type { ColliderFactionMap } from '../combat/ColliderFaction';
 import type { HitRegistry } from '../combat/HitRegistry';
 import type { ProjectilePool } from '../combat/Projectile';
 import { Drone } from './Drone';
+import { DroneState } from '../ai/DroneBrain';
 import type { Physics } from '../physics/Physics';
 import type { Player } from './Player';
 
@@ -70,27 +71,16 @@ export class DroneManager {
     index: number,
     total: number,
   ): { x: number; y: number; z: number } {
-    const base = d.spawns[index % d.spawns.length]!;
-    const angle =
-      Math.atan2(base.x - playerStart.x, base.z - playerStart.z) +
-      index * 0.22;
-    const radius = 40 + (index % 4) * 5;
-    const y = base.y;
+    const spawnYaw = config.player.spawnYaw;
+    const forwardX = Math.sin(spawnYaw);
+    const forwardZ = Math.cos(spawnYaw);
+    const center = Math.atan2(forwardX, forwardZ);
+    const spread = (index - (total - 1) * 0.5) * 0.32;
+    const angle = center + spread;
+    const radius = 42 + (index % 3) * 4;
+    const y = playerStart.y + 4 + (index % 2) * 1.6;
     const x = playerStart.x + Math.sin(angle) * radius;
     const z = playerStart.z + Math.cos(angle) * radius;
-    const dist = Math.hypot(x - playerStart.x, z - playerStart.z);
-    if (dist < 40 || dist > 55) {
-      const clampR = THREE.MathUtils.clamp(dist, 40, 55);
-      const sx = x - playerStart.x;
-      const sz = z - playerStart.z;
-      const inv = 1 / (dist || 1);
-      return {
-        x: playerStart.x + sx * inv * clampR,
-        y,
-        z: playerStart.z + sz * inv * clampR,
-      };
-    }
-    void total;
     return { x, y, z };
   }
 
@@ -131,6 +121,17 @@ export class DroneManager {
 
   getAttackTokenCount(): number {
     return this.attackTokens.size;
+  }
+
+  /** Drones in ATTACK state that currently hold an attack token. */
+  getAttackEngagedCount(): number {
+    let n = 0;
+    for (const dr of this.drones) {
+      if (!dr.isAlive()) continue;
+      if (dr.getState() !== DroneState.ATTACK) continue;
+      if (this.attackTokens.has(dr)) n += 1;
+    }
+    return n;
   }
 
   isSimActive(): boolean {
@@ -274,6 +275,8 @@ export class DroneManager {
     const playerPos = player.renderPosition;
     for (const dr of alive) {
       if (!dr.isAggroEnabled()) continue;
+      const st = dr.getState();
+      if (st !== DroneState.CHASE && st !== DroneState.ATTACK) continue;
       const dist = dr.physicsPosition.distanceTo(playerPos);
       if (dist > d.attackRange) continue;
       this.tokenScratch.push({ drone: dr, dist });

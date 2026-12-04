@@ -306,12 +306,14 @@ export class Drone implements HitListener {
     const charge = this.brain.getChargeProgress();
     const em = this.emitter.material as THREE.MeshStandardMaterial;
     const chargeBoost = charge * charge;
-    em.emissive.setRGB(1, chargeBoost * 0.12, chargeBoost * 0.1);
-    em.emissiveIntensity = 2.2 + chargeBoost * 14;
+    const pulse = charge > 0 ? 0.85 + 0.15 * Math.sin(performance.now() * 0.028) : 0;
+    em.emissive.setRGB(1, chargeBoost * 0.08, chargeBoost * 0.06);
+    em.emissiveIntensity = (2.4 + chargeBoost * 22) * (charge > 0 ? pulse : 1);
     (this.accentStrip.material as THREE.MeshStandardMaterial).emissiveIntensity =
-      2.4 + chargeBoost * 10;
-    this.glowMaterial.opacity = 0.45 + chargeBoost * 0.65;
-    const glowScale = 1.15 + chargeBoost * 0.35;
+      (3 + chargeBoost * 16) * (charge > 0 ? pulse : 1);
+    this.glowMaterial.color.setHex(d.accentColor);
+    this.glowMaterial.opacity = 0.5 + chargeBoost * 0.85;
+    const glowScale = 1.2 + chargeBoost * 0.75;
     this.glowSprite.scale.set(glowScale, glowScale, 1);
 
     if (this.flashTimer > 0) {
@@ -423,7 +425,7 @@ export class Drone implements HitListener {
         -(overshoot * d.mass * d.maxSpeedBrake) / Math.max(speed, 0.01),
       );
     }
-    const minFly = 12.5;
+    const minFly = 3.5;
     if (this.physicsPosition.y < minFly) {
       force.y += (minFly - this.physicsPosition.y) * d.mass * 80;
     }

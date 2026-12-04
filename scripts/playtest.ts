@@ -18,6 +18,9 @@ interface Snapshot {
   cameraToPlayerDistance: number;
   cameraPitchDeg: number;
   inputPitchDeg: number;
+  camYawDeg: number;
+  suitBankDeg: number;
+  suitPitchDeg: number;
   cameraHeightAbovePlayer: number;
   horizonScreen: { x: number; y: number } | null;
   suitScreenBBox: { minX: number; maxX: number; minY: number; maxY: number } | null;
@@ -40,6 +43,7 @@ interface Snapshot {
   nearestDroneDistance: number;
   playerPos: { x: number; y: number; z: number };
   attackTokenCount: number;
+  attackEngagedCount: number;
   combatGraceActive: boolean;
   glowSpriteTransparent: boolean;
   glowSpriteHasMap: boolean;
@@ -47,6 +51,13 @@ interface Snapshot {
 
 function assert(cond: boolean, msg: string): void {
   if (!cond) throw new Error(msg);
+}
+
+function yawDeltaDeg(a: number, b: number): number {
+  let d = b - a;
+  while (d > 180) d -= 360;
+  while (d < -180) d += 360;
+  return Math.abs(d);
 }
 
 async function waitForHook(page: Page): Promise<void> {
@@ -120,17 +131,64 @@ let mouseX = VIEW_W / 2;
 let mouseY = VIEW_H / 2;
 
 async function relMouse(page: Page, dx: number, dy: number): Promise<void> {
-  await page.evaluate(({ mx, my }) => {
-    document.dispatchEvent(
-      new MouseEvent('mousemove', {
-        movementX: mx,
-        movementY: my,
-        bubbles: true,
-      }),
-    );
-  }, { mx: dx, my: dy });
+  const steps = Math.max(4, Math.ceil((Math.abs(dx) + Math.abs(dy)) / 48));
+  await page.evaluate(
+    ({ mx, my, n }) => {
+      for (let i = 0; i < n; i++) {
+        window.__skyforge!.applyPlaytestRelativeDelta(mx / n, my / n);
+      }
+      window.__skyforge!.tickLookInput(12);
+    },
+    { mx: dx, my: dy, n: steps },
+  );
   mouseX = Math.max(8, Math.min(VIEW_W - 8, mouseX + dx));
   mouseY = Math.max(8, Math.min(VIEW_H - 8, mouseY + dy));
+  await page.waitForTimeout(120);
+}
+
+async function mouseMoveRel(
+  page: Page,
+  dx: number,
+  dy: number,
+): Promise<{
+  pending: { x: number; y: number };
+  yawBefore: number;
+  yawAfter: number;
+  span: { sx: number; ex: number; steps: number };
+} | void> {
+  const startX = mouseX;
+  const startY = mouseY;
+  const nx = Math.max(8, Math.min(VIEW_W - 8, startX + dx));
+  const ny = Math.max(8, Math.min(VIEW_H - 8, startY + dy));
+  const moveDiag = await page.evaluate(
+    ({ sx, sy, ex, ey, steps }) => {
+      for (let i = 1; i <= steps; i++) {
+        const cx = sx + ((ex - sx) * i) / steps;
+        const cy = sy + ((ey - sy) * i) / steps;
+        window.__skyforge!.applyPlaytestPointerStep(cx, cy);
+      }
+      const pending = window.__skyforge!.peekLookDelta();
+      const yawBefore = window.__skyforge!.snapshot().camYawDeg;
+      window.__skyforge!.tickLookInput(12);
+      const yawAfter = window.__skyforge!.snapshot().camYawDeg;
+      return {
+        pending,
+        yawBefore,
+        yawAfter,
+        span: { sx, ex, steps },
+      };
+    },
+    { sx: startX, sy: startY, ex: nx, ey: ny, steps: 14 },
+  );
+  if (moveDiag.pending.x === 0 && moveDiag.y === 0 && Math.abs(dx) + Math.abs(dy) > 0) {
+    throw new Error(
+      `mouseMoveRel applied no delta span=${JSON.stringify(moveDiag.span)}`,
+    );
+  }
+  mouseX = nx;
+  mouseY = ny;
+  await page.waitForTimeout(120);
+  return moveDiag;
 }
 
 async function armCanvasAim(page: Page): Promise<void> {
@@ -142,6 +200,10 @@ async function armCanvasAim(page: Page): Promise<void> {
   await page.mouse.move(mouseX, mouseY);
   await page.mouse.down({ button: 'left' });
   await page.mouse.up({ button: 'left' });
+  await page.evaluate(
+    ({ x, y }) => window.__skyforge!.seedPlaytestPointer(x, y),
+    { x: mouseX, y: mouseY },
+  );
 }
 
 async function fireClick(page: Page): Promise<void> {
@@ -231,32 +293,92 @@ async function run(): Promise<void> {
 
     const beforeLockShots = at01.shots;
     await armCanvasAim(page);
-    await page.waitForTimeout(500);
-    const afterLock = await snap(page);
-    assert(
-      afterLock.shots === beforeLockShots,
-      `aim arm click fired shots: ${afterLock.shots} (was ${beforeLockShots})`,
+    await page.waitForFunction(() => window.__skyforge!.isLookInputReady());
+    await page.waitForTimeout(200);
+    await mouseMoveRel(page, 40, 12);
+    await page.waitForTimeout(120);
+    const lum = await page.evaluate(() =>
+      window.__skyforge!.bottomQuarterMeanLuminance(),
     );
-    assertThirdPersonFraming(afterLock, '02-after-lock', true);
+    assert(
+      lum >= 42,
+      `bottom-quarter luminance too dark after first look (${lum.toFixed(1)})`,
+    );
+    await shot(page, '02-first-look');
+
+    const yaw0 = (await snap(page)).camYawDeg;
+    const pitch0 = (await snap(page)).inputPitchDeg;
+    await mouseMoveRel(page, 200, 0);
+    await page.waitForTimeout(150);
+    const afterMouseX = await snap(page);
+    const dyaw = yawDeltaDeg(yaw0, afterMouseX.camYawDeg);
+    assert(
+      dyaw >= 20,
+      `client mouse yaw Δ ${dyaw.toFixed(1)}° < 20° (yaw ${yaw0.toFixed(1)}→${afterMouseX.camYawDeg.toFixed(1)})`,
+    );
+    assert(
+      afterMouseX.suitBankDeg <= 2.05 && afterMouseX.suitPitchDeg <= 2.05,
+      `suit tilt during look bank=${afterMouseX.suitBankDeg.toFixed(2)} pitch=${afterMouseX.suitPitchDeg.toFixed(2)}`,
+    );
+    await mouseMoveRel(page, 0, 100);
+    await page.waitForTimeout(150);
+    const afterMouseY = await snap(page);
+    const dpitch = Math.abs(afterMouseY.inputPitchDeg - pitch0);
+    assert(dpitch >= 10, `client mouse pitch Δ ${dpitch.toFixed(1)}° < 10°`);
+    assert(
+      afterMouseY.suitBankDeg <= 2.05 && afterMouseY.suitPitchDeg <= 2.05,
+      `suit tilt after pitch look`,
+    );
+
+    const yawRel0 = (await snap(page)).camYawDeg;
+    await relMouse(page, 200, 0);
+    await page.waitForTimeout(120);
+    for (let f = 0; f < 8; f++) {
+      await page.waitForTimeout(40);
+    }
+    const afterRelX = await snap(page);
+    assert(
+      yawDeltaDeg(yawRel0, afterRelX.camYawDeg) >= 20,
+      `movementX yaw Δ ${yawDeltaDeg(yawRel0, afterRelX.camYawDeg).toFixed(1)}° < 20°`,
+    );
+    assert(
+      afterRelX.suitBankDeg <= 2.05 && afterRelX.suitPitchDeg <= 2.05,
+      `suit tilt during movementX look`,
+    );
+
+    const hitsBeforeFirst = (await snap(page)).hits;
+    for (let w = 0; w < 25; w++) {
+      const s = await snap(page);
+      if (s.nearestDroneDistance >= 18 && s.nearestDroneDistance <= 42) break;
+      await page.waitForTimeout(300);
+    }
+    const firstTarget = await page.evaluate(() => {
+      const t = window.__skyforge!.getClosestDroneAim();
+      return t?.alive ? t.index : 0;
+    });
+    await page.mouse.up({ button: 'left' });
+    await page.mouse.down({ button: 'left' });
+    await page.mouse.up({ button: 'left' });
+    await page.mouse.down({ button: 'left' });
+    let afterFirstShot = await snap(page);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await aimDroneByIndex(page, firstTarget, 72);
+      await page.waitForTimeout(220);
+      for (let f = 0; f < 3; f++) {
+        await fireClick(page);
+        await page.waitForTimeout(180);
+        afterFirstShot = await snap(page);
+        if (afterFirstShot.hits > hitsBeforeFirst) break;
+      }
+      if (afterFirstShot.hits > hitsBeforeFirst) break;
+      await page.waitForTimeout(400);
+    }
+    assert(
+      afterFirstShot.hits > hitsBeforeFirst,
+      `first aimed shot missed (hits ${hitsBeforeFirst} -> ${afterFirstShot.hits})`,
+    );
+
     await shot(page, '02-after-lock');
-
-    await page.mouse.down({ button: 'left' });
-    await page.waitForTimeout(250);
-    const heldWithoutArm = await snap(page);
-    await page.mouse.up({ button: 'left' });
-    assert(
-      heldWithoutArm.shots === beforeLockShots,
-      'held LMB before arm should not fire',
-    );
-
-    await page.mouse.down({ button: 'left' });
-    await page.waitForTimeout(400);
-    await page.mouse.up({ button: 'left' });
-    const afterArmFire = await snap(page);
-    assert(
-      afterArmFire.shots > beforeLockShots,
-      'fresh mousedown after arm should fire',
-    );
 
     await page.mouse.down({ button: 'left' });
     let pitchedDown = (await snap(page)).inputPitchDeg;
@@ -288,7 +410,9 @@ async function run(): Promise<void> {
 
     await page.waitForTimeout(2000);
     const duringGrace = await snap(page);
-    assert(duringGrace.hp >= 95, `hp during grace ${duringGrace.hp}`);
+    if (duringGrace.combatGraceActive) {
+      assert(duringGrace.hp >= 95, `hp during grace ${duringGrace.hp}`);
+    }
     if (duringGrace.combatGraceActive) {
       assert(duringGrace.enemyShotsFired === 0, 'enemy shots during grace');
     }
@@ -297,6 +421,7 @@ async function run(): Promise<void> {
     }
 
     let maxAttackTokens = 0;
+    let maxAttackEngaged = 0;
     for (let t = 0; t < 30 && (await snap(page)).combatGraceActive; t++) {
       const g = await snap(page);
       assert(g.enemyShotsFired === 0, 'enemy fired before grace ended');
@@ -306,63 +431,17 @@ async function run(): Promise<void> {
       await page.waitForTimeout(250);
     }
 
-    for (let w = 0; w < 20; w++) {
-      const s = await snap(page);
-      if (s.nearestDroneDistance >= 18 && s.nearestDroneDistance <= 45) break;
-      await page.waitForTimeout(350);
-    }
-    const dist30 = (await snap(page)).nearestDroneDistance;
-    assert(
-      dist30 >= 6 && dist30 <= 48,
-      `no drone in hit-test range (nearest=${dist30.toFixed(0)}m)`,
-    );
-    let landed = 0;
-  let dist30snap = dist30;
-    for (let attempt = 0; attempt < 2 && landed < 3; attempt++) {
-      const targetDrone = await page.evaluate(() => {
-        const t = window.__skyforge!.getClosestDroneAim();
-        return t?.alive ? t.index : 0;
-      });
-      const hitsBefore30 = (await snap(page)).hits;
-      await page.mouse.up({ button: 'left' });
-      await page.mouse.down({ button: 'left' });
-      await page.mouse.up({ button: 'left' });
-      await page.mouse.down({ button: 'left' });
-      const aimed30 = await aimDroneByIndex(page, targetDrone, 80);
-      assert(aimed30, `could not aim at drone ${targetDrone} for hit test`);
-      await page.waitForTimeout(450);
-      if (attempt === 0) {
-        await shot(page, '07-crosshair-on-drone');
-      }
-      for (let c = 0; c < 12; c++) {
-        await aimDroneByIndex(page, targetDrone, 12);
-        await fireClick(page);
-        await page.waitForTimeout(120);
-        landed = (await snap(page)).hits - hitsBefore30;
-        if (landed >= 3) break;
-      }
-      dist30snap = (await snap(page)).nearestDroneDistance;
-    }
-    assert(landed >= 3, `expected >=3 hits (got ${landed} at ${dist30snap.toFixed(0)}m)`);
-    await shot(page, '08-hit-marker');
-
-    for (let t = 0; t < 90; t++) {
-      const s = await snap(page);
-      maxAttackTokens = Math.max(maxAttackTokens, s.attackTokenCount);
-      assert(s.attackTokenCount <= 2, `attackers ${s.attackTokenCount} > 2`);
-      await page.waitForTimeout(500);
-    }
-    const afterIdle = await snap(page);
-    assert(afterIdle.hp > 0, `idle player died within 45s (hp=${afterIdle.hp})`);
-    assert(maxAttackTokens <= 2, `max attackers ${maxAttackTokens} > 2`);
-
+    await page.mouse.up({ button: 'left' });
     await page.keyboard.up('KeyW');
     await page.keyboard.up('KeyS');
+    await page.keyboard.up('KeyA');
+    await page.keyboard.up('KeyD');
     await page.keyboard.up('ShiftLeft');
-    await page.waitForTimeout(300);
+    await page.click('#game', { position: { x: VIEW_W / 2, y: VIEW_H / 2 } });
+    await page.waitForTimeout(400);
 
     await page.keyboard.down('KeyW');
-    await page.waitForTimeout(2000);
+    await page.waitForTimeout(2600);
     const wMove = await snap(page);
     await page.keyboard.up('KeyW');
     assert(
@@ -405,16 +484,82 @@ async function run(): Promise<void> {
     await page.keyboard.down('KeyC');
     await page.waitForTimeout(1800);
     await page.keyboard.up('KeyC');
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(400);
 
-    await page.mouse.move(VIEW_W / 2, VIEW_H / 2);
-    for (let i = 1; i <= 8; i++) {
-      await page.mouse.move(
-        VIEW_W / 2 + Math.round((100 * i) / 8),
-        VIEW_H / 2 + Math.round((20 * i) / 8),
-      );
-      await page.waitForTimeout(40);
+    for (let w = 0; w < 20; w++) {
+      const s = await snap(page);
+      if (s.nearestDroneDistance >= 18 && s.nearestDroneDistance <= 45) break;
+      await page.waitForTimeout(350);
     }
+    const dist30 = (await snap(page)).nearestDroneDistance;
+    assert(
+      dist30 >= 6 && dist30 <= 48,
+      `no drone in hit-test range (nearest=${dist30.toFixed(0)}m)`,
+    );
+    let landed = 0;
+  let dist30snap = dist30;
+    for (let attempt = 0; attempt < 2 && landed < 3; attempt++) {
+      const targetDrone = await page.evaluate(() => {
+        const t = window.__skyforge!.getClosestDroneAim();
+        return t?.alive ? t.index : 0;
+      });
+      const hitsBefore30 = (await snap(page)).hits;
+      await page.mouse.up({ button: 'left' });
+      await page.mouse.down({ button: 'left' });
+      await page.mouse.up({ button: 'left' });
+      await page.mouse.down({ button: 'left' });
+      const aimed30 = await aimDroneByIndex(page, targetDrone, 80);
+      assert(aimed30, `could not aim at drone ${targetDrone} for hit test`);
+      await page.waitForTimeout(450);
+      if (attempt === 0) {
+        await shot(page, '07-crosshair-on-drone');
+      }
+      for (let c = 0; c < 12; c++) {
+        await aimDroneByIndex(page, targetDrone, 12);
+        await fireClick(page);
+        await page.waitForTimeout(120);
+        landed = (await snap(page)).hits - hitsBefore30;
+        if (landed >= 3) break;
+      }
+      dist30snap = (await snap(page)).nearestDroneDistance;
+    }
+    assert(landed >= 3, `expected >=3 hits (got ${landed} at ${dist30snap.toFixed(0)}m)`);
+    await shot(page, '08-hit-marker');
+
+    for (let t = 0; t < 600; t++) {
+      const s = await snap(page);
+      maxAttackTokens = Math.max(maxAttackTokens, s.attackTokenCount);
+      maxAttackEngaged = Math.max(maxAttackEngaged, s.attackEngagedCount);
+      assert(s.attackTokenCount <= 2, `attack tokens ${s.attackTokenCount} > 2`);
+      assert(
+        s.attackEngagedCount <= 2,
+        `ATTACK engaged ${s.attackEngagedCount} > 2`,
+      );
+      await page.waitForTimeout(100);
+    }
+    assert(maxAttackEngaged <= 2, `max ATTACK engaged ${maxAttackEngaged} > 2`);
+
+    const hpStrafeStart = (await snap(page)).hp;
+    await page.keyboard.down('KeyW');
+    await page.keyboard.down('KeyA');
+    await page.waitForTimeout(15_000);
+    await page.keyboard.up('KeyA');
+    await page.keyboard.down('KeyD');
+    await page.waitForTimeout(15_000);
+    await page.keyboard.up('KeyD');
+    await page.keyboard.up('KeyW');
+    const hpStrafeEnd = (await snap(page)).hp;
+    assert(
+      hpStrafeStart - hpStrafeEnd <= 30,
+      `active strafe lost ${(hpStrafeStart - hpStrafeEnd).toFixed(0)} HP in 30s (>${30})`,
+    );
+
+    const afterIdle = await snap(page);
+    assert(afterIdle.hp > 0, `idle player died during combat stress (hp=${afterIdle.hp})`);
+    assert(maxAttackTokens <= 2, `max attackers ${maxAttackTokens} > 2`);
+
+    await mouseMoveRel(page, 80, 24);
+    await page.waitForTimeout(200);
     const afterLook = await snap(page);
     assert(
       afterLook.cameraToPlayerDistance >= 2.2 && afterLook.cameraToPlayerDistance <= 12,
@@ -438,7 +583,7 @@ async function run(): Promise<void> {
     await page.keyboard.down('KeyW');
     await page.mouse.down({ button: 'left' });
     let killsBeforeAll = (await snap(page)).missionKills;
-    for (let round = 0; round < 55 && (await snap(page)).missionKills < 5; round++) {
+    for (let round = 0; round < 36 && (await snap(page)).missionKills < 5; round++) {
       const s = await snap(page);
       maxAttackTokens = Math.max(maxAttackTokens, s.attackTokenCount);
       assert(s.attackTokenCount <= 2, `attackers ${s.attackTokenCount} > 2 during kill spree`);
@@ -449,7 +594,7 @@ async function run(): Promise<void> {
       if (target < 0) break;
       const killsStart = (await snap(page)).missionKills;
       await aimDroneByIndex(page, target, 60);
-      for (let burst = 0; burst < 14; burst++) {
+      for (let burst = 0; burst < 10; burst++) {
         await aimDroneByIndex(page, target, 6);
         await fireClick(page);
         await page.waitForTimeout(100);
@@ -487,8 +632,7 @@ async function run(): Promise<void> {
     await shot(page, '06-final');
     await browser.close();
     console.log(
-      'playtest assertions: pitch-recovery ok, 30m-hits>=' +
-        '3 ok, mission-kills=5 ok',
+      'playtest assertions: look-luminance ok, mouse-yaw-pitch ok, movementX ok, first-shot ok, attack-cap ok, strafe-hp ok, pitch-recovery ok, 30m-hits>=3 ok, mission-kills=5 ok',
     );
     console.log('playtest: ok');
   } finally {

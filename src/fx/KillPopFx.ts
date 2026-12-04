@@ -21,18 +21,18 @@ export class KillPopFx {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.5, 8, 8), mat);
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.75, 10, 10), mat);
     mesh.position.copy(position);
     this.scene.add(mesh);
-    this.pops.push({ mesh, timeLeft: 0.35 });
+    this.pops.push({ mesh, timeLeft: 0.15 });
   }
 
   update(dt: number): void {
     for (let i = this.pops.length - 1; i >= 0; i--) {
       const pop = this.pops[i]!;
       pop.timeLeft -= dt;
-      const t = 1 - pop.timeLeft / 0.35;
-      pop.mesh.scale.setScalar(1 + t * 3.5);
+      const t = 1 - pop.timeLeft / 0.15;
+      pop.mesh.scale.setScalar(1 + t * 4.5);
       const mat = pop.mesh.material as THREE.MeshBasicMaterial;
       mat.opacity = Math.max(0, 1 - t * t);
       if (pop.timeLeft <= 0) {

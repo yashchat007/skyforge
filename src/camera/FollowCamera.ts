@@ -66,8 +66,16 @@ export class FollowCamera {
     return this.yaw;
   }
 
+  getYawDegrees(): number {
+    return THREE.MathUtils.radToDeg(this.yaw);
+  }
+
   getPitchRadians(): number {
     return this.pitch;
+  }
+
+  getPitchDegrees(): number {
+    return THREE.MathUtils.radToDeg(this.pitch);
   }
 
   /** Degrees: negative = looking slightly down toward the ground. */
@@ -114,9 +122,35 @@ export class FollowCamera {
     outOrigin: THREE.Vector3,
     outDirection: THREE.Vector3,
   ): void {
-    const dt = 1 / 60;
-    this.update(dt, player);
-    this.sampleCrosshairRay(outOrigin, outDirection);
+    this.syncAimRay(player, outOrigin, outDirection);
+  }
+
+  /** Instantaneous crosshair ray from yaw/pitch (no render-frame lag). */
+  syncAimRay(
+    player: Player,
+    outOrigin: THREE.Vector3,
+    outDirection: THREE.Vector3,
+  ): void {
+    const playerPos = player.renderPosition;
+    const boosting = player.getBoostRamp() > 0.08;
+    const dist = c.distance + (boosting ? c.boostDistanceExtra : 0);
+    const landingDip = player.getLandingCompression() * c.landingDipScale;
+    const pitch = this.pitch + this.recoilPitchKick;
+    const forward = this.viewForward(pitch, FORWARD_SCRATCH);
+    const right = this.viewRight(forward, RIGHT_SCRATCH);
+    const pivot = this.pivotScratch.set(
+      playerPos.x,
+      playerPos.y + c.shoulderHeight - landingDip * 0.25,
+      playerPos.z,
+    );
+    const idealPos = this.desiredPosScratch
+      .copy(pivot)
+      .addScaledVector(right, c.shoulderLateral)
+      .addScaledVector(WORLD_UP, c.cameraRise)
+      .addScaledVector(forward, -dist);
+    const solved = this.resolveArmCollision(pivot, idealPos, player);
+    outOrigin.copy(solved);
+    outDirection.copy(forward).normalize();
   }
 
   /** World ray through viewport center (crosshair). */

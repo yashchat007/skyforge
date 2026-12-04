@@ -87,9 +87,16 @@ export class Game {
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     this.hintEl = document.querySelector('#hint');
+    const urlParams =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search)
+        : null;
+    const captureFriendly =
+      urlParams?.get('playtest') === '1' || urlParams?.get('debug') === '1';
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       antialias: config.renderer.antialias,
+      preserveDrawingBuffer: captureFriendly,
     });
     this.renderer.setPixelRatio(
       Math.min(window.devicePixelRatio, config.renderer.maxPixelRatio),
@@ -185,6 +192,7 @@ export class Game {
       );
     });
     this.hud = new DebugHud(this.repulsor, this.drones);
+    this.hud.bindCamera(this.camera);
     this.healthBar = new HealthBar();
 
     window.addEventListener('resize', this.onResize);
@@ -361,12 +369,18 @@ export class Game {
       this.lastTime = now;
       if (frameDt > maxFrameDt) frameDt = maxFrameDt;
 
-      if (this.controlsUnlocked) {
+      const lookActive =
+        this.controlsUnlocked &&
+        (this.input.pointerLocked ||
+          (this.browserPlaytestHarness && this.input.isPlaytestLookActive()));
+      if (lookActive) {
         this.camera.updateFromInput(this.input);
       }
       const aimUiActive =
         this.input.pointerLocked ||
-        (this.browserPlaytestHarness && this.controlsUnlocked);
+        (this.browserPlaytestHarness &&
+          this.controlsUnlocked &&
+          this.input.isPlaytestLookActive());
       this.crosshair.setVisible(
         aimUiActive && this.mission.shouldRunSim() && this.controlsUnlocked,
       );
@@ -382,8 +396,11 @@ export class Game {
         if (this.introTimeLeft <= 0 && !this.controlsUnlocked) {
           this.controlsUnlocked = true;
           this.drones.activateMissionDrones();
-          this.input.setAllowPointerLockRequest(true);
-          if (!this.browserPlaytestHarness) {
+          if (this.browserPlaytestHarness) {
+            this.input.setAllowPointerLockRequest(false);
+            this.input.enablePlaytestLook();
+          } else {
+            this.input.setAllowPointerLockRequest(true);
             this.input.requestPointerLock();
           }
         }
@@ -404,6 +421,8 @@ export class Game {
       this.killPopFx.update(frameDt);
       this.crosshair.update(frameDt);
       this.camera.update(frameDt, this.player);
+      const camDist = this.camera.getDistanceToPlayer(this.player);
+      this.player.setSuitMeshVisible(camDist > 2.85);
       this.hud.update(frameDt, this.player);
       this.healthBar.update(
         this.player.getHp(),
@@ -435,6 +454,14 @@ export class Game {
 
   enablePlaytestHook(): void {
     installPlaytestApi(this);
+  }
+
+  areControlsUnlocked(): boolean {
+    return this.controlsUnlocked;
+  }
+
+  getRenderer(): THREE.WebGLRenderer {
+    return this.renderer;
   }
 
   stop(): void {

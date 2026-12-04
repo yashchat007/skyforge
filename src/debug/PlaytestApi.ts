@@ -12,6 +12,9 @@ export interface SkyforgePlaytestSnapshot {
   cameraToPlayerDistance: number;
   cameraPitchDeg: number;
   inputPitchDeg: number;
+  camYawDeg: number;
+  suitBankDeg: number;
+  suitPitchDeg: number;
   cameraHeightAbovePlayer: number;
   horizonScreen: { x: number; y: number } | null;
   suitScreenBBox: { minX: number; maxX: number; minY: number; maxY: number } | null;
@@ -34,6 +37,7 @@ export interface SkyforgePlaytestSnapshot {
   introBlend: number;
   droneScreens: Array<{ x: number; y: number; onScreen: boolean; dist: number }>;
   attackTokenCount: number;
+  attackEngagedCount: number;
   combatGraceActive: boolean;
   glowSpriteTransparent: boolean;
   glowSpriteHasMap: boolean;
@@ -194,6 +198,13 @@ export function installPlaytestApi(game: Game): void {
         cameraToPlayerDistance: game.camera.getDistanceToPlayer(player),
         cameraPitchDeg: game.camera.getViewPitchDegrees(),
         inputPitchDeg: THREE.MathUtils.radToDeg(game.camera.getPitchRadians()),
+        camYawDeg: game.camera.getYawDegrees(),
+        suitBankDeg: THREE.MathUtils.radToDeg(
+          Math.abs(player.getBodyBankRadians()),
+        ),
+        suitPitchDeg: THREE.MathUtils.radToDeg(
+          Math.abs(player.getBodyPitchRadians()),
+        ),
         cameraHeightAbovePlayer: game.camera.getHeightAbovePlayer(player),
         horizonScreen,
         suitScreenBBox,
@@ -216,6 +227,7 @@ export function installPlaytestApi(game: Game): void {
         introBlend: game.camera.getIntroBlend(),
         droneScreens: [...dronesOnScreen],
         attackTokenCount: game.drones.getAttackTokenCount(),
+        attackEngagedCount: game.drones.getAttackEngagedCount(),
         combatGraceActive: game.drones.isCombatGraceActive(),
         glowSpriteTransparent: list[0]?.getGlowMaterialForTest().transparent ?? false,
         glowSpriteHasMap: list[0]?.getGlowMaterialForTest().map != null,
@@ -412,6 +424,61 @@ export function installPlaytestApi(game: Game): void {
         alive: drone.isAlive(),
       };
     },
+    isLookInputReady(): boolean {
+      return (
+        game.areControlsUnlocked() &&
+        game.input.isPlaytestLookActive()
+      );
+    },
+
+    seedPlaytestPointer(clientX: number, clientY: number): void {
+      game.input.seedPlaytestClientPosition(clientX, clientY);
+    },
+
+    applyPlaytestPointerStep(clientX: number, clientY: number): void {
+      game.input.applyPlaytestClientPosition(clientX, clientY);
+    },
+
+    applyPlaytestRelativeDelta(movementX: number, movementY: number): void {
+      game.input.applyPlaytestRelativeDelta(movementX, movementY);
+    },
+
+    /** Advance camera look by consuming pending input (playtest harness). */
+    tickLookInput(frames = 1): void {
+      for (let i = 0; i < frames; i++) {
+        if (!game.areControlsUnlocked() || !game.input.isPlaytestLookActive()) {
+          continue;
+        }
+        game.camera.updateFromInput(game.input);
+      }
+    },
+
+    peekLookDelta(): { x: number; y: number } {
+      return {
+        x: game.input.mouseDelta.x,
+        y: game.input.mouseDelta.y,
+      };
+    },
+
+    bottomQuarterMeanLuminance(): number {
+      const renderer = game.getRenderer();
+      const canvas = game.canvas;
+      const gl = renderer.getContext();
+      const pr = renderer.getPixelRatio();
+      const w = Math.max(1, Math.floor(canvas.clientWidth * pr));
+      const h = Math.max(1, Math.floor(canvas.clientHeight * pr));
+      const qH = Math.max(1, Math.floor(h * 0.25));
+      const pixels = new Uint8Array(4 * w * qH);
+      gl.readPixels(0, 0, w, qH, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      let sum = 0;
+      const n = pixels.length / 4;
+      for (let i = 0; i < pixels.length; i += 4) {
+        sum +=
+          pixels[i]! * 0.299 + pixels[i + 1]! * 0.587 + pixels[i + 2]! * 0.114;
+      }
+      return sum / n;
+    },
+
     tickFrame(dt: number): void {
       fpsFrames += 1;
       fpsAccum += dt;

@@ -34,9 +34,9 @@ export class Crosshair {
       'position:absolute',
       'left:50%',
       'top:50%',
-      'width:18px',
-      'height:18px',
-      'border:2px solid #ffee66',
+      'width:28px',
+      'height:28px',
+      'border:3px solid #ffee66',
       'border-radius:50%',
       'transform:translate(-50%,-50%) scale(0.5)',
       'opacity:0',
@@ -48,15 +48,15 @@ export class Crosshair {
   }
 
   pulseHit(): void {
-    this.hitTime = 0.22;
+    this.hitTime = 0.15;
     this.hitMark.style.opacity = '1';
-    this.hitMark.style.transform = 'translate(-50%,-50%) scale(1)';
+    this.hitMark.style.transform = 'translate(-50%,-50%) scale(1.1)';
   }
 
   update(dt: number): void {
     if (this.hitTime <= 0) return;
     this.hitTime -= dt;
-    const t = 1 - this.hitTime / 0.22;
+    const t = 1 - this.hitTime / 0.15;
     this.hitMark.style.opacity = String(Math.max(0, 1 - t));
     this.hitMark.style.transform = `translate(-50%,-50%) scale(${1 + t * 0.35})`;
   }

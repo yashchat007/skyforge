@@ -2,6 +2,7 @@ import { config } from '../config';
 import type { Repulsor } from '../combat/Repulsor';
 import type { DroneManager } from '../entities/DroneManager';
 import type { Player, PlayerMovementState } from '../entities/Player';
+import type { FollowCamera } from '../camera/FollowCamera';
 
 const hudCfg = config.hud;
 
@@ -12,6 +13,8 @@ export class DebugHud {
   private textAccum = 0;
   private displayFps = 0;
   private visible = false;
+  private readonly debugUrl: boolean;
+  private camera: FollowCamera | null = null;
 
   private readonly repulsor: Repulsor;
   private readonly drones: DroneManager;
@@ -19,13 +22,21 @@ export class DebugHud {
   constructor(repulsor: Repulsor, drones: DroneManager) {
     this.repulsor = repulsor;
     this.drones = drones;
+    this.debugUrl =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('debug') === '1';
     const el = document.querySelector<HTMLElement>('#hud');
     if (!el) {
       throw new Error('#hud element not found');
     }
     this.el = el;
-    this.el.style.display = 'none';
+    this.el.style.display = this.debugUrl ? 'block' : 'none';
+    this.visible = this.debugUrl;
     window.addEventListener('keydown', this.onKeyDown);
+  }
+
+  bindCamera(camera: FollowCamera): void {
+    this.camera = camera;
   }
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
@@ -43,7 +54,7 @@ export class DebugHud {
   }
 
   update(dt: number, player: Player): void {
-    if (!this.visible) {
+    if (!this.visible && !this.debugUrl) {
       this.frameCount += 1;
       this.fpsAccum += dt;
       if (this.fpsAccum >= hudCfg.fpsRefreshInterval) {
@@ -69,7 +80,16 @@ export class DebugHud {
     const cooldown = player.getDodgeCooldown();
     const counts = this.drones.getStateCounts();
 
+    const camLines =
+      this.camera !== null
+        ? [
+            `camYaw: ${this.camera.getYawDegrees().toFixed(1)}°`,
+            `camPitch: ${this.camera.getPitchDegrees().toFixed(1)}°`,
+          ]
+        : [];
+
     this.el.textContent = [
+      ...camLines,
       `fps: ${this.displayFps}`,
       `speed: ${player.getSpeed().toFixed(1)} m/s`,
       `vertical: ${player.getVerticalSpeed().toFixed(1)} m/s`,

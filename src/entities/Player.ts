@@ -380,9 +380,24 @@ export class Player implements HitListener {
     this.renderYaw = lerpAngle(this.prevPhysicsYaw, this.facingYaw, alpha);
     this.group.position.copy(this.renderPosition);
     this.group.rotation.y = this.renderYaw;
+    this.group.rotation.x = 0;
+    this.group.rotation.z = 0;
+    this.visualBody.rotation.y = 0;
     this.visualBody.rotation.x = this.bodyPitch;
     this.visualBody.rotation.z = this.bodyBank;
     this.visualBody.position.y = -this.landingCompression;
+  }
+
+  setSuitMeshVisible(visible: boolean): void {
+    this.visualBody.visible = visible;
+  }
+
+  getBodyBankRadians(): number {
+    return this.bodyBank;
+  }
+
+  getBodyPitchRadians(): number {
+    return this.bodyPitch;
   }
 
   updateVisualDynamics(dt: number): void {

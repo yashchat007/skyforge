@@ -70,7 +70,7 @@ export class Repulsor {
   }
 
   private fireShot(): boolean {
-    this.camera.sampleAimRay(this.player, this.rayOrigin, this.rayDir);
+    this.camera.syncAimRay(this.player, this.rayOrigin, this.rayDir);
     const aim = this.resolveAimPoint(this.rayOrigin, this.rayDir);
     this.player.getMuzzleWorldPosition(this.muzzle);
     this.shotDir.copy(aim).sub(this.muzzle);

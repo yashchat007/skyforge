@@ -35,6 +35,8 @@ export class Input implements FireInput {
     document.addEventListener('pointerlockchange', this.onLockChange);
     this.canvas.addEventListener('click', this.onCanvasClick);
     document.addEventListener('mousemove', this.onMouseMove);
+    document.addEventListener('pointermove', this.onPointerMove);
+    this.canvas.addEventListener('pointermove', this.onPointerMove);
     this.canvas.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mouseup', this.onMouseUp);
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -78,6 +80,7 @@ export class Input implements FireInput {
   }
 
   private readonly onCanvasClick = (): void => {
+    if (this.playtestHarness) return;
     if (!this.allowPointerLockRequest) return;
     if (document.pointerLockElement !== this.canvas) {
       void this.canvas.requestPointerLock();
@@ -98,33 +101,63 @@ export class Input implements FireInput {
 
   private readonly onMouseMove = (e: MouseEvent): void => {
     const locked = document.pointerLockElement === this.canvas;
-    if (!locked && !(this.playtestHarness && this.playtestLookActive)) {
+    if (
+      !locked &&
+      this.playtestHarness &&
+      e.movementX === 0 &&
+      e.movementY === 0
+    ) {
+      return;
+    }
+    this.applyLookDelta(e);
+  };
+
+  private readonly onPointerMove = (e: PointerEvent): void => {
+    if (e.pointerType !== 'mouse') return;
+    const locked = document.pointerLockElement === this.canvas;
+    if (
+      !locked &&
+      this.playtestHarness &&
+      e.target !== this.canvas &&
+      e.currentTarget === document
+    ) {
+      return;
+    }
+    this.applyLookDelta(e);
+  };
+
+  private applyLookDelta(e: MouseEvent): void {
+    const locked = document.pointerLockElement === this.canvas;
+    const playtestLook =
+      this.playtestHarness && this.playtestLookActive && !locked;
+    if (!locked && !playtestLook) {
       this.lastClientX = e.clientX;
       this.lastClientY = e.clientY;
       return;
     }
     if (locked && this.ignoreNextMouseMove) {
       this.ignoreNextMouseMove = false;
+      this.lastClientX = e.clientX;
+      this.lastClientY = e.clientY;
       return;
     }
     let mx = 0;
     let my = 0;
-    const hasMovement = e.movementX !== 0 || e.movementY !== 0;
-    if (hasMovement) {
+    if (locked) {
       mx = e.movementX;
       my = e.movementY;
-    } else if (!locked && this.playtestHarness) {
-      mx = e.clientX - this.lastClientX;
-      my = e.clientY - this.lastClientY;
-    }
-    if (!locked && this.playtestHarness) {
+    } else if (playtestLook) {
+      const cdx = e.clientX - this.lastClientX;
+      const cdy = e.clientY - this.lastClientY;
+      if (cdx !== 0 || cdy !== 0) {
+        mx = cdx;
+        my = cdy;
+      } else {
+        mx = e.movementX;
+        my = e.movementY;
+      }
       this.lastClientX = e.clientX;
       this.lastClientY = e.clientY;
-      const jump = Math.abs(mx) + Math.abs(my);
-      if (jump > this.mouseClamp * 2) {
-        mx = 0;
-        my = 0;
-      }
     }
     if (this.mouseClamp > 0) {
       mx = THREE.MathUtils.clamp(mx, -this.mouseClamp, this.mouseClamp);
@@ -132,7 +165,7 @@ export class Input implements FireInput {
     }
     this.mouseDelta.x += mx;
     this.mouseDelta.y += my;
-  };
+  }
 
   private readonly onMouseDown = (e: MouseEvent): void => {
     if (e.button !== 0) return;
@@ -189,6 +222,49 @@ export class Input implements FireInput {
     return canFire && this.fireDown;
   }
 
+  isPlaytestLookActive(): boolean {
+    return this.playtestHarness && this.playtestLookActive;
+  }
+
+  enablePlaytestLook(): void {
+    if (this.playtestHarness) {
+      this.playtestLookActive = true;
+    }
+  }
+
+  seedPlaytestClientPosition(clientX: number, clientY: number): void {
+    this.lastClientX = clientX;
+    this.lastClientY = clientY;
+  }
+
+  /** Playtest / ?playtest=1: apply successive client coords (same as pointer client deltas). */
+  applyPlaytestClientPosition(clientX: number, clientY: number): void {
+    if (!this.playtestHarness || this.playtestLookActive === false) return;
+    if (document.pointerLockElement === this.canvas) return;
+    let mx = clientX - this.lastClientX;
+    let my = clientY - this.lastClientY;
+    this.lastClientX = clientX;
+    this.lastClientY = clientY;
+    if (this.mouseClamp > 0) {
+      mx = THREE.MathUtils.clamp(mx, -this.mouseClamp, this.mouseClamp);
+      my = THREE.MathUtils.clamp(my, -this.mouseClamp, this.mouseClamp);
+    }
+    this.mouseDelta.x += mx;
+    this.mouseDelta.y += my;
+  }
+
+  /** Playtest harness: relative pixels when only movementX/Y is available. */
+  applyPlaytestRelativeDelta(mx: number, my: number): void {
+    if (!this.playtestHarness || !this.playtestLookActive) return;
+    if (document.pointerLockElement === this.canvas) return;
+    if (this.mouseClamp > 0) {
+      mx = THREE.MathUtils.clamp(mx, -this.mouseClamp, this.mouseClamp);
+      my = THREE.MathUtils.clamp(my, -this.mouseClamp, this.mouseClamp);
+    }
+    this.mouseDelta.x += mx;
+    this.mouseDelta.y += my;
+  }
+
   setFireDownForTest(down: boolean): void {
     this.fireDown = down;
     this.pointerLocked = true;
@@ -209,6 +285,8 @@ export class Input implements FireInput {
     document.removeEventListener('pointerlockchange', this.onLockChange);
     this.canvas.removeEventListener('click', this.onCanvasClick);
     document.removeEventListener('mousemove', this.onMouseMove);
+    document.removeEventListener('pointermove', this.onPointerMove);
+    this.canvas.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('mousedown', this.onMouseDown);
     window.removeEventListener('mouseup', this.onMouseUp);
   }
