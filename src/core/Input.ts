@@ -1,0 +1,89 @@
+import { config } from '../config';
+
+const { keys: keyMap } = config.input;
+
+export class Input {
+  private readonly down = new Set<string>();
+  private readonly pressed = new Set<string>();
+  readonly mouseDelta = { x: 0, y: 0 };
+  pointerLocked = false;
+
+  private readonly canvas: HTMLCanvasElement;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    document.addEventListener('pointerlockchange', this.onLockChange);
+    this.canvas.addEventListener('click', this.onCanvasClick);
+    document.addEventListener('mousemove', this.onMouseMove);
+  }
+
+  private readonly onKeyDown = (e: KeyboardEvent): void => {
+    if (!this.down.has(e.code)) {
+      this.pressed.add(e.code);
+    }
+    this.down.add(e.code);
+    if (
+      e.code === keyMap.ascend ||
+      e.code === keyMap.descend ||
+      e.code === 'Space'
+    ) {
+      e.preventDefault();
+    }
+  };
+
+  private readonly onKeyUp = (e: KeyboardEvent): void => {
+    this.down.delete(e.code);
+  };
+
+  private readonly onLockChange = (): void => {
+    this.pointerLocked = document.pointerLockElement === this.canvas;
+  };
+
+  private readonly onCanvasClick = (): void => {
+    if (document.pointerLockElement !== this.canvas) {
+      void this.canvas.requestPointerLock();
+    }
+  };
+
+  private readonly onMouseMove = (e: MouseEvent): void => {
+    if (document.pointerLockElement !== this.canvas) return;
+    this.mouseDelta.x += e.movementX;
+    this.mouseDelta.y += e.movementY;
+  };
+
+  beginFrame(): void {
+    this.pressed.clear();
+    this.mouseDelta.x = 0;
+    this.mouseDelta.y = 0;
+  }
+
+  isDown(code: string): boolean {
+    return this.down.has(code);
+  }
+
+  wasPressed(code: string): boolean {
+    return this.pressed.has(code);
+  }
+
+  isBoost(): boolean {
+    return this.isDown(keyMap.boost) || this.isDown(keyMap.boostAlt);
+  }
+
+  consumeMouseDelta(): { x: number; y: number } {
+    const dx = this.mouseDelta.x;
+    const dy = this.mouseDelta.y;
+    this.mouseDelta.x = 0;
+    this.mouseDelta.y = 0;
+    return { x: dx, y: dy };
+  }
+
+  dispose(): void {
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    document.removeEventListener('pointerlockchange', this.onLockChange);
+    this.canvas.removeEventListener('click', this.onCanvasClick);
+    document.removeEventListener('mousemove', this.onMouseMove);
+  }
+}

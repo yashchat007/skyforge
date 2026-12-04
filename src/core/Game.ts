@@ -1,0 +1,108 @@
+import * as THREE from 'three';
+import { config } from '../config';
+import { DebugHud } from '../debug/DebugHud';
+import { FollowCamera } from '../camera/FollowCamera';
+import { Player } from '../entities/Player';
+import { Physics } from '../physics/Physics';
+import { Arena } from '../world/Arena';
+import { Input } from './Input';
+
+const fixedDt = 1 / config.physics.fixedHz;
+const maxFrameDt = config.physics.maxFrameDt;
+
+export class Game {
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly physics: Physics;
+  private readonly input: Input;
+  private readonly player: Player;
+  private readonly camera: FollowCamera;
+  private readonly hud: DebugHud;
+  private accumulator = 0;
+  private lastTime = 0;
+  private running = false;
+  private rafId = 0;
+
+  private readonly canvas: HTMLCanvasElement;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.canvas,
+      antialias: config.renderer.antialias,
+    });
+    this.renderer.setPixelRatio(
+      Math.min(window.devicePixelRatio, config.renderer.maxPixelRatio),
+    );
+    this.renderer.setSize(this.canvas.clientWidth, this.canvas.clientHeight, false);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = config.renderer.toneMappingExposure;
+
+    this.scene = new THREE.Scene();
+    this.physics = new Physics();
+    this.input = new Input(this.canvas);
+    new Arena(this.scene, this.physics);
+    this.player = new Player(this.physics, this.scene);
+    this.camera = new FollowCamera(
+      this.canvas.clientWidth / Math.max(1, this.canvas.clientHeight),
+    );
+    this.hud = new DebugHud();
+
+    window.addEventListener('resize', this.onResize);
+    this.onResize();
+  }
+
+  private readonly onResize = (): void => {
+    const w = this.canvas.clientWidth;
+    const h = this.canvas.clientHeight;
+    this.renderer.setSize(w, h, false);
+    this.camera.setAspect(w / Math.max(1, h));
+  };
+
+  start(): void {
+    this.running = true;
+    this.lastTime = performance.now();
+    const loop = (now: number): void => {
+      if (!this.running) return;
+      this.rafId = requestAnimationFrame(loop);
+      let frameDt = (now - this.lastTime) / 1000;
+      this.lastTime = now;
+      if (frameDt > maxFrameDt) frameDt = maxFrameDt;
+
+      this.input.beginFrame();
+      this.camera.updateFromInput(this.input);
+
+      this.accumulator += frameDt;
+      let steps = 0;
+      const maxSteps = config.physics.maxStepsPerFrame;
+      while (this.accumulator >= fixedDt && steps < maxSteps) {
+        this.player.savePrevPhysicsState();
+        this.player.fixedUpdate(fixedDt, this.input, this.camera.getYaw());
+        this.physics.step(fixedDt);
+        this.accumulator -= fixedDt;
+        steps += 1;
+      }
+      if (steps >= maxSteps) {
+        this.accumulator = 0;
+      }
+
+      const alpha = this.accumulator / fixedDt;
+      this.player.interpolateRender(alpha);
+      this.camera.update(frameDt, this.player);
+      this.hud.update(frameDt, this.player);
+
+      this.renderer.render(this.scene, this.camera.camera);
+    };
+    this.rafId = requestAnimationFrame(loop);
+  }
+
+  stop(): void {
+    this.running = false;
+    cancelAnimationFrame(this.rafId);
+    window.removeEventListener('resize', this.onResize);
+    this.input.dispose();
+    this.physics.dispose();
+    this.renderer.dispose();
+  }
+}
