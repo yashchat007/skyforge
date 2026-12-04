@@ -516,6 +516,152 @@ export function installPlaytestApi(game: Game): void {
       minFps = Infinity;
       maxFrameMs = 0;
     },
+
+    centerNonSkyFraction(): number {
+      const renderer = game.getRenderer();
+      const canvas = game.canvas;
+      const gl = renderer.getContext();
+      const pr = renderer.getPixelRatio();
+      const w = Math.max(1, Math.floor(canvas.clientWidth * pr));
+      const h = Math.max(1, Math.floor(canvas.clientHeight * pr));
+      const cw = Math.max(8, Math.floor(w * 0.35));
+      const ch = Math.max(8, Math.floor(h * 0.35));
+      const x0 = Math.floor((w - cw) / 2);
+      const y0 = Math.floor((h - ch) / 2);
+      const pixels = new Uint8Array(4 * cw * ch);
+      gl.readPixels(x0, y0, cw, ch, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      let nonSky = 0;
+      const total = pixels.length / 4;
+      for (let i = 0; i < pixels.length; i += 4) {
+        const r = pixels[i]!;
+        const g = pixels[i + 1]!;
+        const b = pixels[i + 2]!;
+        const isSky = b > 175 && g > 130 && r < 170;
+        if (!isSky) nonSky += 1;
+      }
+      return nonSky / total;
+    },
+
+    playtestTeleport(x: number, y: number, z: number): void {
+      game.player.setTestState(x, y, z, 0, 0, 0, y);
+    },
+
+    advanceSimSteps(steps: number): void {
+      const dt = 1 / config.physics.fixedHz;
+      for (let i = 0; i < steps; i++) {
+        game.updateSim(dt);
+        game.camera.update(dt, game.player);
+      }
+    },
+
+    getCarrierColliderIds(): string[] {
+      return game.arena.carrierColliders.map((c) => c.id);
+    },
+
+    probeVoidFall(): boolean {
+      const killY = config.arena.voidKillY;
+      game.player.setTestState(0, killY - 8, 200, 0, -2, 0, killY - 8);
+      const dt = 1 / config.physics.fixedHz;
+      for (let i = 0; i < 120; i++) {
+        game.updateSim(dt);
+      }
+      return game.lifecycle.isDead();
+    },
+
+    playtestPushCarrier(
+      colliderId: string,
+    ): { penetrated: boolean; samples: number } {
+      const box = game.arena.carrierColliders.find((c) => c.id === colliderId);
+      if (!box) return { penetrated: true, samples: 0 };
+      const approachX = box.min.x - 5;
+      const midY = (box.min.y + box.max.y) * 0.5;
+      const midZ = (box.min.z + box.max.z) * 0.5;
+      game.player.setTestState(approachX, midY, midZ, 0, 0, 0, midY);
+      const fwd = config.input.keys.forward;
+      const pushInput = {
+        isDown: (code: string) => code === fwd,
+        wasPressed: () => false,
+        isBoost: () => false,
+      };
+      let penetrated = false;
+      const dt = 1 / config.physics.fixedHz;
+      const tx = (box.min.x + box.max.x) * 0.5;
+      const tz = (box.min.z + box.max.z) * 0.5;
+      const yaw = Math.atan2(tx - approachX, tz - midZ);
+      for (let step = 0; step < 80; step++) {
+        game.player.savePrevPhysicsState();
+        game.player.fixedUpdate(dt, pushInput, yaw);
+        game.physics.step(dt);
+        game.player.interpolateRender(1);
+        const p = game.player.physicsPosition;
+        if (
+          p.x > box.min.x &&
+          p.x < box.max.x &&
+          p.y > box.min.y &&
+          p.y < box.max.y &&
+          p.z > box.min.z &&
+          p.z < box.max.z
+        ) {
+          penetrated = true;
+          break;
+        }
+      }
+      return { penetrated, samples: 80 };
+    },
+
+    playtestDescendOntoDeck(): boolean {
+      const deck = config.arena.carrier.deckY;
+      game.player.setTestState(0, 18, 115, 0, 0, 0, deck + 2);
+      const cut = config.input.keys.descend;
+      const stub = {
+        isDown: (code: string) => code === cut,
+        wasPressed: () => false,
+        isBoost: () => false,
+      };
+      const dt = 1 / config.physics.fixedHz;
+      const yaw = game.camera.getYaw();
+      for (let i = 0; i < 200; i++) {
+        game.player.savePrevPhysicsState();
+        game.player.fixedUpdate(dt, stub, yaw);
+        game.physics.step(dt);
+      }
+      const p = game.player.physicsPosition;
+      return p.y >= deck && p.y <= deck + 6 && Math.abs(p.x) < 28 && p.z > 80;
+    },
+
+    dronesInsideCarrierColliders(): number {
+      let n = 0;
+      for (const drone of game.drones.dronesList()) {
+        if (!drone.isAlive()) continue;
+        const p = drone.physicsPosition;
+        if (game.arena.pointInsideCarrierCollider(p.x, p.y, p.z)) n += 1;
+      }
+      return n;
+    },
+
+    snapViewToCarrierFeature(feature: 'runway' | 'island' | 'rotor'): void {
+      const c = config.arena.carrier;
+      const deck = c.deckY;
+      let target = new THREE.Vector3(0, deck + 2, 0);
+      if (feature === 'runway') {
+        target.set(0, deck + 1, 40);
+      } else if (feature === 'island') {
+        target.set(c.island.x - 8, deck + 18, c.island.z);
+      } else {
+        target.set(-c.halfWidth + 6, deck + 8, c.halfLength - 22);
+      }
+      const camPos = game.camera.camera.position;
+      const to = target.sub(camPos);
+      const horiz = Math.hypot(to.x, to.z);
+      const yaw = Math.atan2(to.x, to.z);
+      const pitch = THREE.MathUtils.clamp(
+        Math.atan2(to.y, horiz),
+        config.camera.pitchMin,
+        config.camera.pitchMax,
+      );
+      game.camera.setTestView(yaw, pitch);
+      game.camera.update(1 / 60, game.player);
+    },
   };
 
   (

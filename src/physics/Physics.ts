@@ -39,6 +39,24 @@ export class Physics {
     return body;
   }
 
+  addStaticCylinder(
+    halfHeight: number,
+    radius: number,
+    position: { x: number; y: number; z: number },
+  ): RAPIER.RigidBody {
+    const bodyDesc = RAPIER.RigidBodyDesc.fixed().setTranslation(
+      position.x,
+      position.y,
+      position.z,
+    );
+    const body = this.world.createRigidBody(bodyDesc);
+    const colliderDesc = RAPIER.ColliderDesc.cylinder(halfHeight, radius).setCollisionGroups(
+      COLLIDER_WORLD_STATIC,
+    );
+    this.world.createCollider(colliderDesc, body);
+    return body;
+  }
+
   addDynamicBox(
     halfExtents: { x: number; y: number; z: number },
     position: { x: number; y: number; z: number },

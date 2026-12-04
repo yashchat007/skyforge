@@ -7,12 +7,12 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { config } from '../src/config';
 import { Player, type PlayerInput } from '../src/entities/Player';
 import { Physics } from '../src/physics/Physics';
-import { Arena } from '../src/world/Arena';
+import { Arena, carrierBlockingContains } from '../src/world/Arena';
 import { FollowCamera } from '../src/camera/FollowCamera';
 
 const fixedDt = 1 / config.physics.fixedHz;
 const keys = config.input.keys;
-const half = config.arena.floorSize * 0.5;
+const half = config.arena.boundsHalfExtent;
 const playerR = config.player.capsuleRadius;
 
 class ScriptInput implements PlayerInput {
@@ -91,15 +91,27 @@ function stepsForDuration(seconds: number): number {
   return Math.round(seconds / fixedDt);
 }
 
-function pointInsidePillars(x: number, y: number, z: number): boolean {
-  for (const p of config.arena.pillars) {
-    const hx = Math.max(0.1, p.w * 0.5 - playerR * 0.55);
-    const hy = Math.max(0.1, p.h - playerR * 0.55);
-    const hz = Math.max(0.1, p.d * 0.5 - playerR * 0.55);
+function pointInsideCarrierBlocks(x: number, y: number, z: number): boolean {
+  return carrierBlockingContains({ x, y, z });
+}
+
+const SURFACE_COLLIDER_IDS = new Set(['deck', 'launch-pad', 'rail-1', 'rail--1']);
+
+function pointInsideSolidCarrier(
+  x: number,
+  y: number,
+  z: number,
+  arena: Arena,
+): boolean {
+  for (const box of arena.carrierColliders) {
+    if (SURFACE_COLLIDER_IDS.has(box.id)) continue;
     if (
-      Math.abs(x - p.x) < hx &&
-      Math.abs(z - p.z) < hz &&
-      y < hy
+      x > box.min.x &&
+      x < box.max.x &&
+      y > box.min.y &&
+      y < box.max.y &&
+      z > box.min.z &&
+      z < box.max.z
     ) {
       return true;
     }
@@ -138,11 +150,11 @@ function isGeometryValid(ctx: SimContext): boolean {
   const pad = playerR * 0.85;
   const wallPenetrationTol = 0.2;
   const innerBound = half - 1.5;
-  if (y < -0.05) return false;
-  if (y > config.arena.wallHeight + 40) return false;
+  if (y < config.arena.voidKillY) return false;
+  if (y > 120) return false;
   if (Math.abs(x) > innerBound + wallPenetrationTol) return false;
   if (Math.abs(z) > innerBound + wallPenetrationTol) return false;
-  if (pointInsidePillars(x, y, z)) return false;
+  if (pointInsideCarrierBlocks(x, y, z)) return false;
   if (pointInsideCrates(x, y, z, ctx)) return false;
   return true;
 }
@@ -244,18 +256,20 @@ async function testBoostTerminalRatio(): Promise<boolean> {
 
 function randomSafeSpawn(rng: () => number): { x: number; y: number; z: number } {
   for (let attempt = 0; attempt < 64; attempt++) {
-    const x = (rng() * 2 - 1) * 35;
-    const z = (rng() * 2 - 1) * 35;
-    const y = 6 + rng() * 10;
-    if (!pointInsidePillars(x, y, z)) {
+    const x = (rng() * 2 - 1) * 55;
+    const z = (rng() * 2 - 1) * 55;
+    const y = 14 + rng() * 14;
+    if (!pointInsideCarrierBlocks(x, y, z)) {
       let inCrate = false;
+      const deckY = config.arena.carrier.deckY;
       for (const c of config.arena.crates) {
+        const cy = deckY + c.hy + 0.05;
         const sx = Math.max(0.05, c.hx - playerR);
         const sy = Math.max(0.05, c.hy - playerR);
         const sz = Math.max(0.05, c.hz - playerR);
         if (
           Math.abs(x - c.x) < sx &&
-          Math.abs(y - c.hy) < sy &&
+          Math.abs(y - cy) < sy &&
           Math.abs(z - c.z) < sz
         ) {
           inCrate = true;
@@ -425,6 +439,8 @@ async function testBackwardCameraStaysInArena(): Promise<boolean> {
   const ctx = await createSim();
   const camera = new FollowCamera(16 / 9);
   camera.setPhysics(ctx.physics);
+  camera.bindPlayerCollider(ctx.player);
+  ctx.player.setTestState(-40, 20, 0, 0, 0, 0, 20);
   camera.setTestView(config.player.spawnYaw, config.camera.initialPitch);
   const yaw = config.player.spawnYaw;
   ctx.input.setKey(keys.back, true);
@@ -433,11 +449,14 @@ async function testBackwardCameraStaysInArena(): Promise<boolean> {
     ctx.player.interpolateRender(1);
     camera.update(fixedDt, ctx.player);
     const p = camera.getWorldPositionForTest(new THREE.Vector3());
-    if (Math.abs(p.x) >= 100 || Math.abs(p.z) >= 100) {
+    if (Math.abs(p.x) >= half - 2 || Math.abs(p.z) >= half - 2) {
       ctx.physics.dispose();
       return false;
     }
-    if (pointInsidePillars(p.x, p.y, p.z)) {
+    if (
+      pointInsideCarrierBlocks(p.x, p.y, p.z) ||
+      pointInsideSolidCarrier(p.x, p.y, p.z, ctx.arena)
+    ) {
       ctx.physics.dispose();
       return false;
     }

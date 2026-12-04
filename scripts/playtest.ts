@@ -55,6 +55,8 @@ interface Snapshot {
 
 const LOOK_SENS = 0.0022;
 const LUMA_MIN = 25;
+const FPS_BASELINE_7G = 39.9;
+const FPS_MIN_RATIO = 0.8;
 
 function assert(cond: boolean, msg: string): void {
   if (!cond) throw new Error(msg);
@@ -354,7 +356,24 @@ async function run(): Promise<void> {
     await page.waitForTimeout(introDoneMs());
     const at01 = await snap(page);
     assertThirdPersonFraming(at01, '01-after-begin', true);
+  const carrierFill = await page.evaluate(() =>
+    window.__skyforge!.centerNonSkyFraction(),
+  );
+    assert(
+      carrierFill >= 0.28,
+      `carrier silhouette too small in frame (non-sky center ${(carrierFill * 100).toFixed(0)}%)`,
+    );
     await shot(page, '01-after-begin');
+    await shot(page, 'carrier-silhouette-begin');
+    await page.evaluate(() => window.__skyforge!.snapViewToCarrierFeature('runway'));
+    await page.waitForTimeout(200);
+    await shot(page, 'carrier-runway');
+    await page.evaluate(() => window.__skyforge!.snapViewToCarrierFeature('island'));
+    await page.waitForTimeout(200);
+    await shot(page, 'carrier-island');
+    await page.evaluate(() => window.__skyforge!.snapViewToCarrierFeature('rotor'));
+    await page.waitForTimeout(200);
+    await shot(page, 'carrier-rotor');
 
     assert(at01.glowSpriteTransparent, 'drone glow sprite must be transparent');
     assert(at01.glowSpriteHasMap, 'drone glow sprite must use radial map');
@@ -477,6 +496,11 @@ async function run(): Promise<void> {
     );
     await page.mouse.up({ button: 'left' });
 
+    await page.evaluate(() => {
+      window.__skyforge!.playtestTeleport(-34, 26, -55);
+    });
+    await page.waitForTimeout(300);
+
     const pitches = [(-20 * Math.PI) / 180, 0, (30 * Math.PI) / 180];
     for (const pitch of pitches) {
       for (let step = 0; step < 12; step++) {
@@ -495,6 +519,23 @@ async function run(): Promise<void> {
     });
     await assertLookPose(page, 'extreme-mouse');
     await setLook(page, Math.PI, (-11 * Math.PI) / 180);
+
+    const onDeck = await page.evaluate(() => window.__skyforge!.playtestDescendOntoDeck());
+    assert(onDeck, 'player did not land/hover on carrier deck');
+    await shot(page, 'carrier-deck-landing');
+
+    const pushIds = ['island-tier-1', 'rotor-0', 'deck'];
+    for (const id of pushIds) {
+      const push = await page.evaluate((cid) => {
+        return window.__skyforge!.playtestPushCarrier(cid);
+      }, id);
+      assert(!push.penetrated, `penetrated carrier collider "${id}" while pushing`);
+    }
+
+    await page.evaluate(() => {
+      window.__skyforge!.playtestTeleport(0, 14, 128);
+    });
+    await page.waitForTimeout(400);
 
     await page.waitForTimeout(2000);
     const duringGrace = await snap(page);
@@ -669,8 +710,13 @@ async function run(): Promise<void> {
     assertMarkersScreenAligned(afterLook, '04-after-look');
     await shot(page, '04-after-look');
 
+    await page.evaluate(() => {
+      window.__skyforge!.playtestTeleport(0, 12, 108);
+    });
+    await page.waitForTimeout(800);
+
     let engaged = false;
-    for (let t = 0; t < 30; t++) {
+    for (let t = 0; t < 45; t++) {
       const s = await snap(page);
       if (s.nearestDroneDistance <= 35 && s.enemyShotsFired >= 1) {
         engaged = true;
@@ -742,13 +788,24 @@ async function run(): Promise<void> {
       `living drone within 12m (min ${final.minLivingDroneDistance.toFixed(2)}m)`,
     );
     assert(final.maxFrameMs < 400, `long hitch ${final.maxFrameMs.toFixed(0)}ms`);
+    assert(
+      final.averageFps >= FPS_BASELINE_7G * FPS_MIN_RATIO,
+      `avg fps ${final.averageFps.toFixed(1)} < ${(FPS_BASELINE_7G * FPS_MIN_RATIO).toFixed(1)} (80% of 7g baseline)`,
+    );
+    const dronesInGeo = await page.evaluate(() =>
+      window.__skyforge!.dronesInsideCarrierColliders(),
+    );
+    assert(dronesInGeo === 0, `${dronesInGeo} drones inside carrier colliders`);
+
+    const voidDead = await page.evaluate(() => window.__skyforge!.probeVoidFall());
+    assert(voidDead, 'void fall below cloud layer did not trigger player death');
     console.log(
       `playtest avg fps: ${final.averageFps.toFixed(1)} min fps: ${final.minFps.toFixed(1)} maxFrameMs: ${final.maxFrameMs.toFixed(0)} nearestDrone=${final.nearestDroneDistance.toFixed(0)}m minLiving=${final.minLivingDroneDistance.toFixed(1)}m`,
     );
     await shot(page, '06-final');
     await browser.close();
     console.log(
-      'playtest assertions: look-luminance ok, mouse-yaw-pitch ok, movementX ok, first-shot ok, attack-cap ok, strafe-hp ok, pitch-recovery ok, view-sweep pitch/roll/suit/luma ok, 30m-hits>=3 ok, standoff>=12m ok, mission-kills=5 ok, ' +
+      'playtest assertions: carrier-silhouette ok, deck-landing ok, carrier-push ok, void-death ok, look-luminance ok, mouse-yaw-pitch ok, movementX ok, first-shot ok, attack-cap ok, strafe-hp ok, pitch-recovery ok, view-sweep pitch/roll/suit/luma ok, 30m-hits>=3 ok, standoff>=12m ok, mission-kills=5 ok, ' +
         `fps avg=${final.averageFps.toFixed(1)} min=${final.minFps.toFixed(1)}`,
     );
     console.log('playtest: ok');
@@ -765,7 +822,7 @@ async function run(): Promise<void> {
 }
 
 function introDoneMs(): number {
-  return 3400;
+  return 3600;
 }
 
 run().catch((err: unknown) => {

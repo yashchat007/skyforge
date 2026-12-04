@@ -575,6 +575,12 @@ export class Player implements HitListener {
     }
 
     this.syncFromBody();
+    if (
+      this.suitOperational &&
+      this.physicsPosition.y < config.arena.voidKillY
+    ) {
+      this.health.takeDamage(this.getHp() + 1000);
+    }
     this.clampToArenaBounds();
   }
 
@@ -820,11 +826,8 @@ export class Player implements HitListener {
   }
 
   private clampToArenaBounds(): void {
-    const half = config.arena.floorSize * 0.5;
-    const margin =
-      config.arena.wallThickness +
-      pCfg.capsuleRadius +
-      config.arena.boundsSafetyMargin;
+    const half = config.arena.boundsHalfExtent;
+    const margin = pCfg.capsuleRadius + config.arena.boundsSafetyMargin;
     const limit = half - margin;
     const t = this.body.translation();
     let x = t.x;

@@ -17,6 +17,7 @@ import { DroneManager } from '../src/entities/DroneManager';
 import { Player } from '../src/entities/Player';
 import { ImpactFx } from '../src/fx/ImpactFx';
 import { Physics } from '../src/physics/Physics';
+import { carrierBlockingContains } from '../src/world/Arena';
 import type { FireInput } from '../src/core/Input';
 
 const fixedDt = 1 / config.physics.fixedHz;
@@ -133,21 +134,7 @@ function stepWorld(
 }
 
 function pillarContains(pos: THREE.Vector3): boolean {
-  for (const p of config.arena.pillars) {
-    const hx = p.w * 0.5;
-    const hz = p.d * 0.5;
-    if (
-      pos.x > p.x - hx + 0.2 &&
-      pos.x < p.x + hx - 0.2 &&
-      pos.z > p.z - hz + 0.2 &&
-      pos.z < p.z + hz - 0.2 &&
-      pos.y < p.h + 0.5 &&
-      pos.y > 0.2
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return carrierBlockingContains(pos);
 }
 
 async function testFsmTransitions(): Promise<boolean> {

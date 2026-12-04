@@ -32,11 +32,11 @@ import { ObjectiveTracker } from '../src/ui/ObjectiveTracker';
 const fixedDt = 1 / config.physics.fixedHz;
 const maxFrameDt = config.physics.maxFrameDt;
 
-/** Open lane above the arena — clear LOS for scripted repulsor kills. */
+/** Open lane above the carrier port deck — clear LOS away from the island. */
 const VERIFY_DRONE_SPAWNS = [0, 1, 2, 3, 4].map((i) => ({
-  x: i * 4,
+  x: -28 + i * 4,
   y: 22,
-  z: 42,
+  z: 36 + i * 5,
 }));
 
 class SilentInput implements FireInput {

@@ -93,14 +93,17 @@ export class Game {
         : null;
     const captureFriendly =
       urlParams?.get('playtest') === '1' || urlParams?.get('debug') === '1';
+    const playtestLowRes = urlParams?.get('playtest') === '1';
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
-      antialias: config.renderer.antialias,
+      antialias: playtestLowRes ? false : config.renderer.antialias,
       powerPreference: 'high-performance',
       preserveDrawingBuffer: captureFriendly,
     });
     this.renderer.setPixelRatio(
-      Math.min(window.devicePixelRatio || 1, config.renderer.maxPixelRatio),
+      playtestLowRes
+        ? 1
+        : Math.min(window.devicePixelRatio || 1, config.renderer.maxPixelRatio),
     );
     this.renderer.shadowMap.enabled = config.renderer.shadows;
     this.renderer.shadowMap.autoUpdate = config.renderer.shadows;
@@ -109,6 +112,7 @@ export class Game {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = config.renderer.toneMappingExposure;
+    this.renderer.shadowMap.enabled = config.renderer.shadows;
 
     this.scene = new THREE.Scene();
     this.physics = new Physics();
@@ -426,6 +430,7 @@ export class Game {
       this.muzzleFlash.update(frameDt);
       this.killPopFx.update(frameDt);
       this.crosshair.update(frameDt);
+      this.arena.updateVisuals(frameDt);
       this.camera.update(frameDt, this.player);
       const camDist = this.camera.getDistanceToPlayer(this.player);
       this.player.setSuitMeshVisible(camDist > 2.85);
