@@ -45,26 +45,30 @@ export class Arena {
       0.12,
       pad.halfDepth * 2,
     );
-    const padMat = new THREE.MeshLambertMaterial({
+    const padMat = new THREE.MeshStandardMaterial({
       color: pad.fill,
+      roughness: 0.85,
+      metalness: 0.15,
       flatShading: true,
     });
     const padMesh = new THREE.Mesh(padGeo, padMat);
-    padMesh.position.set(pad.x, 0.06, pad.z);
+    padMesh.position.set(pad.x, 0.04, pad.z);
     this.group.add(padMesh);
     const edgeGeo = new THREE.BoxGeometry(
-      pad.halfWidth * 2 + 0.2,
-      0.08,
-      pad.halfDepth * 2 + 0.2,
+      pad.halfWidth * 2 + 0.12,
+      0.04,
+      pad.halfDepth * 2 + 0.12,
     );
-    const edgeMat = new THREE.MeshLambertMaterial({
+    const edgeMat = new THREE.MeshStandardMaterial({
       color: pad.emissiveEdge,
-      emissive: pad.emissiveEdge,
-      emissiveIntensity: 0.85,
+      emissive: 0x226688,
+      emissiveIntensity: 0.35,
+      roughness: 0.7,
+      metalness: 0.2,
       flatShading: true,
     });
     const edgeMesh = new THREE.Mesh(edgeGeo, edgeMat);
-    edgeMesh.position.set(pad.x, 0.1, pad.z);
+    edgeMesh.position.set(pad.x, 0.055, pad.z);
     this.group.add(edgeMesh);
 
     this.addStaticBox(

@@ -119,18 +119,18 @@ async function testDummyKill(): Promise<boolean> {
   const dummy = new TargetDummy(
     h.physics,
     h.scene,
-    { x: 0, y: 22, z: 42 },
+    { x: 0, y: 22, z: -32 },
     h.registry,
   );
   h.physics.step(fixedDt);
-  h.player.setTestState(0, 22, 5, 0, 0, 0, 22);
-  h.camera.setTestView(Math.PI, -0.12);
+  const dummyPos = new THREE.Vector3(0, 22, -32);
+  h.player.setTestState(0, 22, 8, 0, 0, 0, 22);
+  h.camera.setTestView(Math.PI, config.camera.initialPitch);
 
   for (let i = 0; i < 3; i++) {
-    h.player.setTestState(0, 22, 5, 0, 0, 0, 22);
-    h.camera.setTestView(Math.PI, -0.12);
+    h.player.setTestState(0, 22, 8, 0, 0, 0, 22);
     h.repulsor.forceCooldownReady();
-    h.repulsor.fireShotAtView();
+    h.repulsor.scriptedHitToward(dummyPos);
     stepProjectiles(h, 50);
   }
 
@@ -141,7 +141,7 @@ async function testDummyKill(): Promise<boolean> {
 
 async function testThinWallNoTunnel(): Promise<boolean> {
   const h = await createHarness();
-  const wallZ = 18;
+  const wallZ = -12;
   const halfT = 0.05;
   h.physics.addStaticBox(
     { x: 2, y: 2, z: halfT },
@@ -151,10 +151,10 @@ async function testThinWallNoTunnel(): Promise<boolean> {
 
   const rng = mulberry32(99);
   for (let i = 0; i < 500; i++) {
-    h.player.setTestState(0, 22, 5, 0, 0, 0, 22);
+    h.player.setTestState(0, 22, 8, 0, 0, 0, 22);
     h.projectiles.clearLastHit();
     const yaw = (rng() - 0.5) * 0.25;
-    const pitch = -0.12 + (rng() - 0.5) * 0.1;
+    const pitch = (rng() - 0.5) * 0.08;
     h.camera.setTestView(Math.PI + yaw, pitch);
     h.repulsor.forceCooldownReady();
     h.projectiles.clearLastHit();
@@ -162,7 +162,7 @@ async function testThinWallNoTunnel(): Promise<boolean> {
     stepProjectiles(h, 30);
     const hit = new THREE.Vector3();
     if (h.projectiles.getLastHitPoint(hit)) {
-      if (hit.z > wallZ + halfT + 0.2) {
+      if (hit.z < wallZ - halfT - 0.2) {
         h.physics.dispose();
         return false;
       }
@@ -181,7 +181,7 @@ async function testCrateImpulse(): Promise<boolean> {
   const hx = 0.55;
   const body = h.physics.world.createRigidBody(
     RAPIER.RigidBodyDesc.dynamic()
-      .setTranslation(0, 22, 8)
+      .setTranslation(0, 22, -14)
       .setGravityScale(0)
       .setCanSleep(false),
   );
@@ -192,10 +192,11 @@ async function testCrateImpulse(): Promise<boolean> {
     body,
   );
   h.physics.step(fixedDt);
-  h.player.setTestState(0, 22, -2, 0, 0, 0, 22);
-  h.camera.setTestView(Math.PI, -0.12);
+  /** Off-center impact so the projectile applies torque, not only linear impulse. */
+  const crateAim = new THREE.Vector3(0.45, 22.35, -14);
+  h.player.setTestState(0, 22, 8, 0, 0, 0, 22);
   h.repulsor.forceCooldownReady();
-  h.repulsor.fireShotAtView();
+  h.repulsor.scriptedHitToward(crateAim);
   let speed = 0;
   let spin = 0;
   let hitOk = false;
@@ -244,13 +245,17 @@ async function testCooldownFpsInvariant(): Promise<boolean> {
 
 async function testAimConvergence(): Promise<boolean> {
   const h = await createHarness();
+  h.player.setTestState(0, 22, 8, 0, 0, 0, 22);
+  h.camera.setTestView(Math.PI, config.camera.initialPitch);
+  const origin = new THREE.Vector3();
+  const dir = new THREE.Vector3();
+  h.camera.sampleAimRay(h.player, origin, dir);
+  const boxPos = origin.clone().addScaledVector(dir, 30);
   h.physics.addStaticBox(
     { x: 0.45, y: 0.45, z: 0.45 },
-    { x: 0, y: 22, z: 30 },
+  boxPos,
   );
   h.physics.step(fixedDt);
-  h.player.setTestState(0, 22, -2, 0, 0, 0, 22);
-  h.camera.setTestView(Math.PI, -0.12);
   h.repulsor.forceCooldownReady();
   h.projectiles.clearLastHit();
   const aim = new THREE.Vector3();

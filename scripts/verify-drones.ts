@@ -334,12 +334,13 @@ function stepCombat(h: Harness, steps: number): void {
 async function testDroneDeathFall(): Promise<boolean> {
   extraDrones.length = 0;
   const h = await createHarness(false);
+  const dronePos = new THREE.Vector3(0, 22, -38);
   const drone = new Drone(
     h.physics,
     h.scene,
     h.registry,
     h.factions,
-    { x: 0, y: 22, z: 42 },
+    { x: dronePos.x, y: dronePos.y, z: dronePos.z },
     0,
   );
   drone.lockAtSpawnForTest(true);
@@ -348,10 +349,9 @@ async function testDroneDeathFall(): Promise<boolean> {
   const y0 = drone.physicsPosition.y;
   let yMin = y0;
   for (let shot = 0; shot < 3; shot++) {
-    h.player.setTestState(0, 22, 5, 0, 0, 0, 22);
-    h.camera.setTestView(Math.PI, -0.12);
+    h.player.setTestState(0, 22, 8, 0, 0, 0, 22);
     h.repulsor.forceCooldownReady();
-    h.repulsor.fireShotAtView();
+    h.repulsor.scriptedHitToward(dronePos);
     stepCombat(h, 50);
     yMin = Math.min(yMin, drone.physicsPosition.y);
   }

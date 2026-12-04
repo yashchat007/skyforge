@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import { config } from '../config';
 
 const { keys: keyMap } = config.input;
@@ -14,6 +15,8 @@ export class Input implements FireInput {
   private fireDown = false;
   private allowPointerLockRequest = true;
   private suppressFireFrames = 0;
+  private ignoreNextMouseMove = false;
+  private readonly mouseClamp = config.input.mouseDeltaClamp;
 
   private readonly canvas: HTMLCanvasElement;
 
@@ -55,6 +58,9 @@ export class Input implements FireInput {
     } else if (!wasLocked) {
       this.suppressFireFrames = 2;
       this.fireDown = false;
+      this.ignoreNextMouseMove = true;
+      this.mouseDelta.x = 0;
+      this.mouseDelta.y = 0;
     }
   };
 
@@ -83,8 +89,18 @@ export class Input implements FireInput {
 
   private readonly onMouseMove = (e: MouseEvent): void => {
     if (document.pointerLockElement !== this.canvas) return;
-    this.mouseDelta.x += e.movementX;
-    this.mouseDelta.y += e.movementY;
+    if (this.ignoreNextMouseMove) {
+      this.ignoreNextMouseMove = false;
+      return;
+    }
+    let mx = e.movementX;
+    let my = e.movementY;
+    if (this.mouseClamp > 0) {
+      mx = THREE.MathUtils.clamp(mx, -this.mouseClamp, this.mouseClamp);
+      my = THREE.MathUtils.clamp(my, -this.mouseClamp, this.mouseClamp);
+    }
+    this.mouseDelta.x += mx;
+    this.mouseDelta.y += my;
   };
 
   private readonly onMouseDown = (e: MouseEvent): void => {

@@ -5,9 +5,15 @@ import type { FollowCamera } from '../camera/FollowCamera';
 
 const markerMinDist = config.drone.markerMinDistance;
 
+type MarkerParts = {
+  root: HTMLDivElement;
+  label: HTMLDivElement;
+  arrow: HTMLDivElement;
+};
+
 export class DroneMarkers {
   private readonly layer: HTMLElement;
-  private readonly markers: HTMLDivElement[] = [];
+  private readonly markers: MarkerParts[] = [];
 
   constructor() {
     const layer = document.createElement('div');
@@ -26,9 +32,47 @@ export class DroneMarkers {
   getMarkerCount(): number {
     let visible = 0;
     for (const m of this.markers) {
-      if (m.style.display !== 'none') visible += 1;
+      if (m.root.style.display !== 'none') visible += 1;
     }
     return visible;
+  }
+
+  /** For playtest: marker label transforms must stay screen-aligned. */
+  getLabelTransforms(): string[] {
+    const out: string[] = [];
+    for (const m of this.markers) {
+      if (m.root.style.display === 'none') continue;
+      out.push(m.label.style.transform);
+    }
+    return out;
+  }
+
+  private createMarker(): MarkerParts {
+    const root = document.createElement('div');
+    Object.assign(root.style, {
+      position: 'absolute',
+      transform: 'translate(-50%, -50%)',
+      textAlign: 'center',
+      pointerEvents: 'none',
+    });
+    const arrow = document.createElement('div');
+    Object.assign(arrow.style, {
+      font: '12px/1 sans-serif',
+      color: '#ffb4b4',
+      textShadow: '0 1px 3px rgba(0,0,0,0.9)',
+    });
+    const label = document.createElement('div');
+    Object.assign(label.style, {
+      font: '11px/1 ui-monospace, SFMono-Regular, Menlo, monospace',
+      color: '#ffb4b4',
+      textShadow: '0 1px 3px rgba(0,0,0,0.9)',
+      transform: 'none',
+    });
+    root.append(arrow, label);
+    this.layer.appendChild(root);
+    const parts = { root, label, arrow };
+    this.markers.push(parts);
+    return parts;
   }
 
   update(
@@ -40,33 +84,23 @@ export class DroneMarkers {
     const cam = camera.camera;
     const alive = drones.filter((d) => d.isAlive());
     while (this.markers.length < alive.length) {
-      const el = document.createElement('div');
-      Object.assign(el.style, {
-        position: 'absolute',
-        font: '11px/1 ui-monospace, SFMono-Regular, Menlo, monospace',
-        color: '#ffb4b4',
-        textShadow: '0 1px 3px rgba(0,0,0,0.9)',
-        transform: 'translate(-50%, -50%)',
-        whiteSpace: 'pre',
-      });
-      this.layer.appendChild(el);
-      this.markers.push(el);
+      this.createMarker();
     }
     for (let i = alive.length; i < this.markers.length; i++) {
-      this.markers[i]!.style.display = 'none';
+      this.markers[i]!.root.style.display = 'none';
     }
 
     const v = new THREE.Vector3();
     const offScreen: Array<{
-      el: HTMLDivElement;
+      parts: MarkerParts;
       angle: number;
       dist: number;
     }> = [];
 
     for (let i = 0; i < alive.length; i++) {
       const drone = alive[i]!;
-      const el = this.markers[i]!;
-      el.style.display = 'block';
+      const parts = this.markers[i]!;
+      parts.root.style.display = 'block';
       v.copy(drone.physicsPosition);
       v.y += 0.6;
       const dist = cam.position.distanceTo(v);
@@ -80,13 +114,19 @@ export class DroneMarkers {
         const x = ((v.x + 1) * 0.5) * viewportWidth;
         const y = ((-v.y + 1) * 0.5) * viewportHeight;
         const pad = 18;
-        el.textContent = dist > markerMinDist ? `┏ ┓\n${dist.toFixed(0)}m\n┗ ┛` : '';
-        el.style.left = `${Math.min(viewportWidth - pad, Math.max(pad, x))}px`;
-        el.style.top = `${Math.min(viewportHeight - pad, Math.max(pad, y))}px`;
-        el.style.transform = 'translate(-50%, -50%)';
+        parts.arrow.textContent = '';
+        parts.arrow.style.transform = 'none';
+        parts.label.textContent =
+          dist > markerMinDist ? `${dist.toFixed(0)}m` : '';
+        parts.label.style.transform = 'none';
+        parts.root.style.left = `${Math.min(viewportWidth - pad, Math.max(pad, x))}px`;
+        parts.root.style.top = `${Math.min(viewportHeight - pad, Math.max(pad, y))}px`;
+        parts.root.style.transform = 'translate(-50%, -50%)';
       } else {
+        parts.label.textContent = `${dist.toFixed(0)}m`;
+        parts.label.style.transform = 'none';
         const angle = Math.atan2(v.y, v.x);
-        offScreen.push({ el, angle, dist });
+        offScreen.push({ parts, angle, dist });
       }
     }
 
@@ -104,10 +144,12 @@ export class DroneMarkers {
       const x = cx + Math.cos(spread) * ringR;
       const y = cy + Math.sin(spread) * ringR;
       const deg = (entry.angle * 180) / Math.PI;
-      entry.el.textContent = `▶ ${entry.dist.toFixed(0)}m`;
-      entry.el.style.left = `${x}px`;
-      entry.el.style.top = `${y}px`;
-      entry.el.style.transform = `translate(-50%, -50%) rotate(${deg + 90}deg)`;
+      entry.parts.arrow.textContent = '▶';
+      entry.parts.arrow.style.transform = `rotate(${deg + 90}deg)`;
+      entry.parts.label.style.transform = 'none';
+      entry.parts.root.style.left = `${x}px`;
+      entry.parts.root.style.top = `${y}px`;
+      entry.parts.root.style.transform = 'translate(-50%, -50%)';
     }
   }
 

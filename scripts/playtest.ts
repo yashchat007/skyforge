@@ -16,11 +16,18 @@ const SHOTS_DIR = path.join(process.cwd(), 'playtest-shots');
 
 interface Snapshot {
   cameraToPlayerDistance: number;
+  cameraPitchDeg: number;
+  cameraHeightAbovePlayer: number;
+  horizonScreen: { x: number; y: number } | null;
+  suitScreenBBox: { minX: number; maxX: number; minY: number; maxY: number } | null;
+  screenCenterInsideSuit: boolean;
+  markerLabelTransforms: string[];
   playerScreen: { x: number; y: number } | null;
   pointerLocked: boolean;
   shots: number;
   hp: number;
   rollRadians: number;
+  introBlend: number;
   droneScreens: Array<{ onScreen: boolean }>;
   averageFps: number;
 }
@@ -43,24 +50,66 @@ async function shot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: path.join(SHOTS_DIR, `${name}.png`) });
 }
 
+function assertMarkersScreenAligned(s: Snapshot, label: string): void {
+  for (const t of s.markerLabelTransforms) {
+    assert(
+      !/rotate/i.test(t),
+      `${label}: marker label transform must not rotate: "${t}"`,
+    );
+  }
+}
+
+function assertThirdPersonFraming(s: Snapshot, label: string, pitchBand: boolean): void {
+  const w = VIEW_W;
+  const h = VIEW_H;
+
+  if (pitchBand) {
+    assert(
+      s.cameraPitchDeg >= -20 && s.cameraPitchDeg <= 5,
+      `${label}: camera pitch ${s.cameraPitchDeg.toFixed(1)}° not in [-20, 5]`,
+    );
+  }
+
+  assert(
+    s.cameraHeightAbovePlayer >= 1.0 && s.cameraHeightAbovePlayer <= 3.5,
+    `${label}: camera height above player ${s.cameraHeightAbovePlayer.toFixed(2)}m not in [1, 3.5]`,
+  );
+
+  assert(s.horizonScreen !== null, `${label}: horizon not projected`);
+  assert(
+    s.horizonScreen!.x >= 0 &&
+      s.horizonScreen!.x <= w &&
+      s.horizonScreen!.y >= 0 &&
+      s.horizonScreen!.y <= h,
+    `${label}: horizon off-screen`,
+  );
+  assert(
+    s.horizonScreen!.y < h * 0.55,
+    `${label}: horizon should appear in upper frame (y=${s.horizonScreen!.y.toFixed(0)})`,
+  );
+
+  assert(!s.screenCenterInsideSuit, `${label}: crosshair center inside suit bbox`);
+  assert(s.playerScreen !== null, `${label}: player not projected`);
+  assert(
+    s.playerScreen!.x < w * 0.48,
+    `${label}: suit should sit left-of-center (x=${s.playerScreen!.x.toFixed(0)})`,
+  );
+  assert(
+    s.playerScreen!.y > h * 0.45,
+    `${label}: suit should be in lower half (y=${s.playerScreen!.y.toFixed(0)})`,
+  );
+
+  assertMarkersScreenAligned(s, label);
+  assert(s.rollRadians < (Math.PI / 180) * 1.1, `${label}: camera roll too high`);
+}
+
 async function assertCameraPlayer(page: Page, label: string): Promise<Snapshot> {
   const s = await snap(page);
   assert(
     s.cameraToPlayerDistance >= 2.5 && s.cameraToPlayerDistance <= 12,
     `${label}: camera distance ${s.cameraToPlayerDistance} not in [2.5, 12]`,
   );
-  assert(s.playerScreen !== null, `${label}: player not projected`);
-  const w = VIEW_W;
-  const h = VIEW_H;
-  assert(
-    s.playerScreen.y >= h * 0.4 && s.playerScreen.y <= h,
-    `${label}: player screen y ${s.playerScreen.y} not in lower 60%`,
-  );
-  assert(
-    s.playerScreen.x >= w * 0.25 && s.playerScreen.x <= w * 0.75,
-    `${label}: player screen x ${s.playerScreen.x} not in middle 50%`,
-  );
-  assert(s.rollRadians < (Math.PI / 180) * 1.1, `${label}: camera roll too high`);
+  assertThirdPersonFraming(s, label, false);
   return s;
 }
 
@@ -115,7 +164,9 @@ async function run(): Promise<void> {
     await waitForHook(page);
 
     await page.click('button:has-text("Begin")');
-    await page.waitForTimeout(configIntroMs() + 800);
+    await page.waitForTimeout(introDoneMs());
+    const at01 = await snap(page);
+    assertThirdPersonFraming(at01, '01-after-begin', true);
     await shot(page, '01-after-begin');
 
     const canvas = page.locator('#game');
@@ -125,16 +176,29 @@ async function run(): Promise<void> {
       null,
       { timeout: 12000 },
     );
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(700);
     const afterLock = await snap(page);
     assert(afterLock.shots === 0, `pointer-lock click fired shots: ${afterLock.shots}`);
+    assertThirdPersonFraming(afterLock, '02-after-lock', true);
     await shot(page, '02-after-lock');
 
     await assertCameraPlayer(page, 'after-lock');
 
     await page.mouse.move(VIEW_W / 2, VIEW_H / 2);
-    await page.mouse.move(VIEW_W / 2 + 120, VIEW_H / 2 + 60);
-    await page.waitForTimeout(500);
+    const lookSteps = 8;
+    for (let i = 1; i <= lookSteps; i++) {
+      await page.mouse.move(
+        VIEW_W / 2 + Math.round((100 * i) / lookSteps),
+        VIEW_H / 2 + Math.round((20 * i) / lookSteps),
+      );
+      await page.waitForTimeout(40);
+    }
+    await page.waitForTimeout(400);
+    const afterLook = await snap(page);
+    assert(
+      afterLook.cameraPitchDeg >= -60 && afterLook.cameraPitchDeg <= 60,
+      `pitch after small look ${afterLook.cameraPitchDeg.toFixed(1)}° out of clamp`,
+    );
     await assertCameraPlayer(page, 'after-look');
     await shot(page, '03-after-look');
 
@@ -158,6 +222,7 @@ async function run(): Promise<void> {
     await page.waitForTimeout(400);
     await page.keyboard.up('Space');
     await page.keyboard.up('KeyC');
+    assertThirdPersonFraming(await snap(page), '04-after-move', false);
     await shot(page, '04-after-move');
 
     await page.waitForTimeout(5500);
@@ -184,8 +249,8 @@ async function run(): Promise<void> {
   }
 }
 
-function configIntroMs(): number {
-  return 2600;
+function introDoneMs(): number {
+  return 3400;
 }
 
 run().catch((err: unknown) => {

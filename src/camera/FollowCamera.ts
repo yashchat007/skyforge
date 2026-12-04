@@ -9,6 +9,8 @@ import { CAMERA_ARM_FILTER_MASK } from '../physics/CollisionGroups';
 const c = config.camera;
 const sens = config.input.mouseSensitivity;
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
+const FORWARD_SCRATCH = new THREE.Vector3();
+const RIGHT_SCRATCH = new THREE.Vector3();
 
 export class FollowCamera {
   readonly camera: THREE.PerspectiveCamera;
@@ -18,7 +20,6 @@ export class FollowCamera {
   private readonly targetLook = new THREE.Vector3();
   private readonly currentLook = new THREE.Vector3();
   private readonly shakeOffset = new THREE.Vector3();
-  private readonly offsetScratch = new THREE.Vector3();
   private readonly desiredPosScratch = new THREE.Vector3();
   private readonly pivotScratch = new THREE.Vector3();
   private readonly armDirScratch = new THREE.Vector3();
@@ -65,6 +66,25 @@ export class FollowCamera {
     return this.yaw;
   }
 
+  getPitchRadians(): number {
+    return this.pitch;
+  }
+
+  /** Degrees: negative = looking slightly down toward the ground. */
+  getViewPitchDegrees(): number {
+    this.camera.getWorldDirection(FORWARD_SCRATCH);
+    const horiz = Math.hypot(FORWARD_SCRATCH.x, FORWARD_SCRATCH.z);
+    return THREE.MathUtils.radToDeg(Math.atan2(FORWARD_SCRATCH.y, horiz));
+  }
+
+  getHeightAbovePlayer(player: Player): number {
+    return this.camera.position.y - player.renderPosition.y;
+  }
+
+  getIntroBlend(): number {
+    return this.introBlend;
+  }
+
   setIntroBlend(t: number): void {
     this.introBlend = THREE.MathUtils.clamp(t, 0, 1);
   }
@@ -73,6 +93,8 @@ export class FollowCamera {
     this.introBlend = 0;
     this.initialized = false;
     this.currentArmLength = c.distance;
+    this.pitch = c.initialPitch;
+    this.yaw = c.initialYaw;
   }
 
   setTestView(yaw: number, pitch: number): void {
@@ -111,6 +133,15 @@ export class FollowCamera {
     return Math.acos(dot);
   }
 
+  private viewForward(pitch: number, out: THREE.Vector3): THREE.Vector3 {
+    const cp = Math.cos(pitch);
+    return out.set(Math.sin(this.yaw) * cp, Math.sin(pitch), Math.cos(this.yaw) * cp);
+  }
+
+  private viewRight(forward: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
+    return out.crossVectors(forward, WORLD_UP).normalize();
+  }
+
   update(dt: number, player: Player): void {
     const playerPos = player.renderPosition;
     const boosting = player.getBoostRamp() > 0.08;
@@ -142,27 +173,27 @@ export class FollowCamera {
     this.recoilPitchKick *= Math.exp(-recoilDecay * dt);
     const pitch = this.pitch + this.recoilPitchKick;
 
-    const offset = this.offsetScratch.set(
-      Math.sin(this.yaw) * Math.cos(pitch) * dist,
-      Math.sin(pitch) * dist + c.height - landingDip,
-      Math.cos(this.yaw) * Math.cos(pitch) * dist,
-    );
+    const forward = this.viewForward(pitch, FORWARD_SCRATCH);
+    const right = this.viewRight(forward, RIGHT_SCRATCH);
 
-    this.targetLook.set(
+    const pivot = this.pivotScratch.set(
       playerPos.x,
-      playerPos.y + c.lookHeight - landingDip * 0.35,
+      playerPos.y + c.shoulderHeight - landingDip * 0.25,
       playerPos.z,
     );
 
-    const pivot = this.pivotScratch.set(
-      playerPos.x + Math.sin(this.yaw) * c.shoulderLateral,
-      playerPos.y + c.shoulderHeight - landingDip * 0.25,
-      playerPos.z + Math.cos(this.yaw) * c.shoulderLateral,
-    );
-    const idealPos = this.desiredPosScratch.copy(playerPos).add(offset);
+    const idealPos = this.desiredPosScratch
+      .copy(pivot)
+      .addScaledVector(right, c.shoulderLateral)
+      .addScaledVector(WORLD_UP, c.cameraRise)
+      .addScaledVector(forward, -dist);
+
     const solved = this.resolveArmCollision(pivot, idealPos, player);
     this.followPosScratch.copy(solved);
-    this.followLookScratch.copy(this.targetLook);
+
+    this.followLookScratch
+      .copy(pivot)
+      .addScaledVector(forward, c.lookAhead);
 
     const pullLerp = 1 - Math.exp(-c.armPullInDamping * dt);
     const pushLerp = 1 - Math.exp(-c.armPushOutDamping * dt);
@@ -197,6 +228,7 @@ export class FollowCamera {
     this.camera.position.copy(this.currentPos).add(this.shakeOffset);
     this.camera.up.copy(WORLD_UP);
     this.camera.lookAt(this.currentLook);
+    this.targetLook.copy(this.currentLook);
   }
 
   private resolveArmCollision(
@@ -228,7 +260,7 @@ export class FollowCamera {
         pivot.z,
       );
       useDir = this.armDirScratch
-        .set(armDir.x, Math.max(0.25, armDir.y + 0.65), armDir.z)
+        .set(armDir.x, Math.max(0.15, armDir.y + 0.45), armDir.z)
         .normalize();
       const hitElevated = this.castStaticArm(usePivot, useDir, idealLen, player);
       allowedLen = Math.max(

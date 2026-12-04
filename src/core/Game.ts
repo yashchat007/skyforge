@@ -69,7 +69,7 @@ export class Game {
   private introTimeLeft = 0;
   private controlsUnlocked = false;
   private readonly hintEl: HTMLElement | null;
-  private readonly droneMarkers: DroneMarkers;
+  readonly droneMarkers: DroneMarkers;
 
   /** Headless / verification: fixed steps executed on the last updateSim call. */
   lastFixedSteps = 0;

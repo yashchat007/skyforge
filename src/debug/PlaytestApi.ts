@@ -5,6 +5,12 @@ export interface SkyforgePlaytestSnapshot {
   cameraPos: { x: number; y: number; z: number };
   playerPos: { x: number; y: number; z: number };
   cameraToPlayerDistance: number;
+  cameraPitchDeg: number;
+  cameraHeightAbovePlayer: number;
+  horizonScreen: { x: number; y: number } | null;
+  suitScreenBBox: { minX: number; maxX: number; minY: number; maxY: number } | null;
+  screenCenterInsideSuit: boolean;
+  markerLabelTransforms: string[];
   playerInFrustum: boolean;
   playerScreen: { x: number; y: number } | null;
   pointerLocked: boolean;
@@ -13,6 +19,7 @@ export interface SkyforgePlaytestSnapshot {
   dronesRemaining: number;
   averageFps: number;
   rollRadians: number;
+  introBlend: number;
   droneScreens: Array<{ x: number; y: number; onScreen: boolean; dist: number }>;
 }
 
@@ -20,7 +27,15 @@ export function installPlaytestApi(game: Game): void {
   const frustum = new THREE.Frustum();
   const projScreen = new THREE.Matrix4();
   const worldPos = new THREE.Vector3();
+  const fwd = new THREE.Vector3();
   const dronesOnScreen: SkyforgePlaytestSnapshot['droneScreens'] = [];
+  const suitSamples: THREE.Vector3[] = [
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+  ];
   let fpsFrames = 0;
   let fpsAccum = 0;
 
@@ -43,6 +58,60 @@ export function installPlaytestApi(game: Game): void {
         playerScreen = {
           x: ((clip.x + 1) * 0.5) * canvas.clientWidth,
           y: ((-clip.y + 1) * 0.5) * canvas.clientHeight,
+        };
+      }
+
+      const base = player.renderPosition;
+      const offsets = [
+        { x: 0, y: 0.35, z: 0 },
+        { x: 0, y: 1.05, z: 0 },
+        { x: 0, y: 1.65, z: 0 },
+        { x: -0.45, y: 1.05, z: 0 },
+        { x: 0.45, y: 1.05, z: 0 },
+      ];
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      let suitCount = 0;
+      for (let i = 0; i < offsets.length; i++) {
+        const o = offsets[i]!;
+        suitSamples[i]!.set(base.x + o.x, base.y + o.y, base.z + o.z);
+        const p = suitSamples[i]!.clone().project(cam);
+        if (p.z < -1 || p.z > 1) continue;
+        const sx = ((p.x + 1) * 0.5) * canvas.clientWidth;
+        const sy = ((-p.y + 1) * 0.5) * canvas.clientHeight;
+        minX = Math.min(minX, sx);
+        maxX = Math.max(maxX, sx);
+        minY = Math.min(minY, sy);
+        maxY = Math.max(maxY, sy);
+        suitCount += 1;
+      }
+      const suitScreenBBox =
+        suitCount >= 3
+          ? { minX, maxX, minY, maxY }
+          : null;
+      const cx = canvas.clientWidth * 0.5;
+      const cy = canvas.clientHeight * 0.5;
+      const screenCenterInsideSuit =
+        suitScreenBBox !== null &&
+        cx >= suitScreenBBox.minX &&
+        cx <= suitScreenBBox.maxX &&
+        cy >= suitScreenBBox.minY &&
+        cy <= suitScreenBBox.maxY;
+
+      cam.getWorldDirection(fwd);
+      const horizonWorld = new THREE.Vector3(
+        cam.position.x + fwd.x * 400,
+        cam.position.y,
+        cam.position.z + fwd.z * 400,
+      );
+      const hClip = horizonWorld.project(cam);
+      let horizonScreen: { x: number; y: number } | null = null;
+      if (hClip.z > -1 && hClip.z < 1) {
+        horizonScreen = {
+          x: ((hClip.x + 1) * 0.5) * canvas.clientWidth,
+          y: ((-hClip.y + 1) * 0.5) * canvas.clientHeight,
         };
       }
 
@@ -78,6 +147,12 @@ export function installPlaytestApi(game: Game): void {
           z: player.renderPosition.z,
         },
         cameraToPlayerDistance: game.camera.getDistanceToPlayer(player),
+        cameraPitchDeg: game.camera.getViewPitchDegrees(),
+        cameraHeightAbovePlayer: game.camera.getHeightAbovePlayer(player),
+        horizonScreen,
+        suitScreenBBox,
+        screenCenterInsideSuit,
+        markerLabelTransforms: game.droneMarkers.getLabelTransforms(),
         playerInFrustum,
         playerScreen,
         pointerLocked: game.input.pointerLocked,
@@ -86,6 +161,7 @@ export function installPlaytestApi(game: Game): void {
         dronesRemaining: game.drones.getAliveCount(),
         averageFps: fpsAccum > 0 ? fpsFrames / fpsAccum : 0,
         rollRadians: game.camera.getRollRadians(),
+        introBlend: game.camera.getIntroBlend(),
         droneScreens: [...dronesOnScreen],
       };
     },
