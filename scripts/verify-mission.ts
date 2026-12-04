@@ -196,14 +196,16 @@ function updateSim(h: Harness, frameDt: number): number {
 function killDroneViaRepulsor(h: Harness, targetIndex: number): boolean {
   const drone = h.drones.dronesList()[targetIndex];
   if (!drone?.isAlive()) return false;
-  const spawn = VERIFY_DRONE_SPAWNS[targetIndex] ?? VERIFY_DRONE_SPAWNS[0]!;
-  const aim = new THREE.Vector3(spawn.x, spawn.y + 0.4, spawn.z);
+  const pos = drone.physicsPosition;
+  const aim = new THREE.Vector3(pos.x, pos.y + 0.4, pos.z);
   drone.lockAtSpawnForTest(true);
-  h.player.setTestState(spawn.x, spawn.y, spawn.z - 37, 0, 0, 0, spawn.y);
-  for (let shot = 0; shot < 3; shot++) {
+  h.player.setTestState(pos.x, pos.y, pos.z - 37, 0, 0, 0, pos.y);
+  for (let shot = 0; shot < 4; shot++) {
+    h.repulsor.forceCooldownReady();
     h.repulsor.scriptedHitToward(aim);
-    for (let i = 0; i < 80; i++) {
-      updateSim(h, fixedDt);
+    for (let i = 0; i < 90; i++) {
+      h.projectiles.fixedUpdate(fixedDt);
+      h.physics.step(fixedDt);
     }
   }
   for (let i = 0; i < Math.ceil(6 / fixedDt); i++) {

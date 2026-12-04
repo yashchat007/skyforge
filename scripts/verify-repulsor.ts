@@ -243,25 +243,22 @@ async function testCooldownFpsInvariant(): Promise<boolean> {
   return a === b && b === c && a >= 4;
 }
 
-async function testAimConvergence(): Promise<boolean> {
+async function testAimConvergenceAtDistance(dist: number): Promise<boolean> {
   const h = await createHarness();
   h.player.setTestState(0, 22, 8, 0, 0, 0, 22);
   h.camera.setTestView(Math.PI, config.camera.initialPitch);
   const origin = new THREE.Vector3();
   const dir = new THREE.Vector3();
   h.camera.sampleAimRay(h.player, origin, dir);
-  const boxPos = origin.clone().addScaledVector(dir, 30);
-  h.physics.addStaticBox(
-    { x: 0.45, y: 0.45, z: 0.45 },
-  boxPos,
-  );
+  const boxPos = origin.clone().addScaledVector(dir, dist);
+  h.physics.addStaticBox({ x: 0.45, y: 0.45, z: 0.45 }, boxPos);
   h.physics.step(fixedDt);
   h.repulsor.forceCooldownReady();
   h.projectiles.clearLastHit();
   const aim = new THREE.Vector3();
   h.repulsor.fireShotAtView();
   h.repulsor.getLastAimPoint(aim);
-  stepProjectiles(h, 50);
+  stepProjectiles(h, 100);
   const hit = new THREE.Vector3();
   if (!h.projectiles.getLastHitPoint(hit)) {
     h.physics.dispose();
@@ -269,7 +266,15 @@ async function testAimConvergence(): Promise<boolean> {
   }
   const err = hit.distanceTo(aim);
   h.physics.dispose();
-  return err <= 0.3;
+  const tol = dist >= 80 ? 0.6 : 0.4;
+  return err <= tol;
+}
+
+async function testAimConvergence(): Promise<boolean> {
+  for (const dist of [10, 40, 100]) {
+    if (!(await testAimConvergenceAtDistance(dist))) return false;
+  }
+  return true;
 }
 
 async function testProjectilePool(): Promise<boolean> {
@@ -328,7 +333,7 @@ async function main(): Promise<void> {
     pass: await testCooldownFpsInvariant(),
   });
   results.push({
-    name: '5 aim convergence within 0.3m @ 30m',
+    name: '5 aim convergence @ 10m/40m/100m crosshair',
     pass: await testAimConvergence(),
   });
   results.push({

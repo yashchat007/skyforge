@@ -233,17 +233,33 @@ export class DroneBrain {
       hoverAltitude = playerPos.y + 1.5;
     } else if (this.state === DroneState.ATTACK) {
       this.orbitAngle += d.orbitSpeed * dt;
+      const toPlayerFlat = new THREE.Vector3(
+        playerPos.x - selfPos.x,
+        0,
+        playerPos.z - selfPos.z,
+      );
+      const horizDist = toPlayerFlat.length();
+      const bandR = THREE.MathUtils.clamp(
+        horizDist,
+        d.attackRangeMin,
+        d.attackRangeMax,
+      );
       const orbit = new THREE.Vector3(
-        playerPos.x + Math.cos(this.orbitAngle + this.driftSeed) * d.orbitRadius,
-        playerPos.y + 2,
-        playerPos.z + Math.sin(this.orbitAngle + this.driftSeed) * d.orbitRadius,
+        playerPos.x + Math.cos(this.orbitAngle + this.driftSeed) * bandR,
+        playerPos.y + 1.2,
+        playerPos.z + Math.sin(this.orbitAngle + this.driftSeed) * bandR,
       );
       horizontal.subVectors(orbit, selfPos);
       horizontal.y = 0;
       if (horizontal.lengthSq() > 0.01) {
         horizontal.normalize().multiplyScalar(d.horizontalThrust);
       }
-      hoverAltitude = orbit.y;
+      const yErr = selfPos.y - playerPos.y;
+      hoverAltitude = THREE.MathUtils.clamp(
+        playerPos.y + Math.sign(yErr) * Math.min(Math.abs(yErr), 2.5),
+        playerPos.y - d.attackAltitudeBand,
+        playerPos.y + d.attackAltitudeBand,
+      );
     }
 
     for (const peer of peers) {

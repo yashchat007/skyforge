@@ -649,23 +649,9 @@ export class Player implements HitListener {
     return force;
   }
 
-  private updateHeading(dt: number, cameraYaw: number, input: PlayerInput): void {
-    const hasMove =
-      input.isDown(keys.forward) ||
-      input.isDown(keys.back) ||
-      input.isDown(keys.left) ||
-      input.isDown(keys.right);
-    let targetYaw = this.facingYaw;
-    if (hasMove) {
-      targetYaw = cameraYaw;
-    } else {
-      const hSpeed = Math.hypot(this.velocity.x, this.velocity.z);
-      if (hSpeed > f.visual.headingMinSpeed) {
-        targetYaw = Math.atan2(this.velocity.x, this.velocity.z);
-      }
-    }
+  private updateHeading(dt: number, cameraYaw: number, _input: PlayerInput): void {
     const t = 1 - Math.exp(-f.visual.headingSmoothing * dt);
-    this.facingYaw = lerpAngle(this.facingYaw, targetYaw, t);
+    this.facingYaw = lerpAngle(this.facingYaw, cameraYaw, t);
   }
 
   private getHorizontalWishDir(

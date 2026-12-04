@@ -107,13 +107,24 @@ export class Input implements FireInput {
       this.ignoreNextMouseMove = false;
       return;
     }
-    let mx = e.movementX;
-    let my = e.movementY;
-    if (!locked && this.playtestHarness) {
+    let mx = 0;
+    let my = 0;
+    const hasMovement = e.movementX !== 0 || e.movementY !== 0;
+    if (hasMovement) {
+      mx = e.movementX;
+      my = e.movementY;
+    } else if (!locked && this.playtestHarness) {
       mx = e.clientX - this.lastClientX;
       my = e.clientY - this.lastClientY;
+    }
+    if (!locked && this.playtestHarness) {
       this.lastClientX = e.clientX;
       this.lastClientY = e.clientY;
+      const jump = Math.abs(mx) + Math.abs(my);
+      if (jump > this.mouseClamp * 2) {
+        mx = 0;
+        my = 0;
+      }
     }
     if (this.mouseClamp > 0) {
       mx = THREE.MathUtils.clamp(mx, -this.mouseClamp, this.mouseClamp);

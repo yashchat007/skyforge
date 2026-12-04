@@ -7,6 +7,7 @@ import type { HitListener } from '../combat/HitRegistry';
 import type { ProjectileHit } from '../combat/Projectile';
 import { DroneBrain, DroneState } from '../ai/DroneBrain';
 import { ChunkDebris, spawnChunkBurst } from '../fx/ChunkDebris';
+import { COLLIDER_DRONE } from '../physics/CollisionGroups';
 import { getRadialGlowTexture } from '../fx/radialGlowTexture';
 import type { Events } from '../core/Events';
 import type { Physics } from '../physics/Physics';
@@ -145,11 +146,9 @@ export class Drone implements HitListener {
     );
     this.body = physics.world.createRigidBody(bodyDesc);
     this.collider = physics.world.createCollider(
-      RAPIER.ColliderDesc.capsule(d.capsuleHalfHeight, d.capsuleRadius).setTranslation(
-        0,
-        d.capsuleHalfHeight + d.capsuleRadius,
-        0,
-      ),
+      RAPIER.ColliderDesc.capsule(d.capsuleHalfHeight, d.capsuleRadius)
+        .setTranslation(0, d.capsuleHalfHeight + d.capsuleRadius, 0)
+        .setCollisionGroups(COLLIDER_DRONE),
       this.body,
     );
     this.factionMap.register(this.collider, 'drone');
@@ -158,7 +157,9 @@ export class Drone implements HitListener {
       RAPIER.RigidBodyDesc.fixed().setTranslation(spawn.x, spawn.y, spawn.z),
     );
     this.hitCollider = physics.world.createCollider(
-      RAPIER.ColliderDesc.ball(d.capsuleRadius + 0.25).setSensor(false),
+      RAPIER.ColliderDesc.ball(d.hitSphereRadius)
+        .setSensor(false)
+        .setCollisionGroups(COLLIDER_DRONE),
       this.hitBody,
     );
     this.factionMap.register(this.hitCollider, 'drone');
@@ -306,8 +307,10 @@ export class Drone implements HitListener {
     const em = this.emitter.material as THREE.MeshStandardMaterial;
     const chargeBoost = charge * charge;
     em.emissive.setRGB(1, chargeBoost * 0.12, chargeBoost * 0.1);
-    em.emissiveIntensity = 2.2 + chargeBoost * 6;
-    this.glowMaterial.opacity = 0.45 + chargeBoost * 0.55;
+    em.emissiveIntensity = 2.2 + chargeBoost * 14;
+    (this.accentStrip.material as THREE.MeshStandardMaterial).emissiveIntensity =
+      2.4 + chargeBoost * 10;
+    this.glowMaterial.opacity = 0.45 + chargeBoost * 0.65;
     const glowScale = 1.15 + chargeBoost * 0.35;
     this.glowSprite.scale.set(glowScale, glowScale, 1);
 
@@ -358,7 +361,13 @@ export class Drone implements HitListener {
   private onHealthDeath(): void {
     if (!this.killEventEmitted) {
       this.killEventEmitted = true;
-      this.events?.emit('droneKilled', { target: 'drone' });
+      const p = this.physicsPosition;
+      this.events?.emit('droneKilled', {
+        target: 'drone',
+        x: p.x,
+        y: p.y + 0.4,
+        z: p.z,
+      });
     }
     this.brain.setDead();
     this.deadVisual = true;

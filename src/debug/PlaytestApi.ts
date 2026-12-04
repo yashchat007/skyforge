@@ -11,6 +11,7 @@ export interface SkyforgePlaytestSnapshot {
   playerHorizontalSpeed: number;
   cameraToPlayerDistance: number;
   cameraPitchDeg: number;
+  inputPitchDeg: number;
   cameraHeightAbovePlayer: number;
   horizonScreen: { x: number; y: number } | null;
   suitScreenBBox: { minX: number; maxX: number; minY: number; maxY: number } | null;
@@ -192,6 +193,7 @@ export function installPlaytestApi(game: Game): void {
         playerHorizontalSpeed,
         cameraToPlayerDistance: game.camera.getDistanceToPlayer(player),
         cameraPitchDeg: game.camera.getViewPitchDegrees(),
+        inputPitchDeg: THREE.MathUtils.radToDeg(game.camera.getPitchRadians()),
         cameraHeightAbovePlayer: game.camera.getHeightAbovePlayer(player),
         horizonScreen,
         suitScreenBBox,
@@ -237,7 +239,8 @@ export function installPlaytestApi(game: Game): void {
         const t = to.dot(dir);
         if (t < 0 || t > config.repulsor.aimMaxDistance) continue;
         const closest = origin.clone().addScaledVector(dir, t);
-        if (closest.distanceTo(drone.physicsPosition) < 1.2 && t < bestT) {
+        const hitR = config.drone.hitSphereRadius + 0.2;
+        if (closest.distanceTo(drone.physicsPosition) < hitR && t < bestT) {
           bestT = t;
           bestIdx = i;
         }

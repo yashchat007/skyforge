@@ -1,5 +1,5 @@
 export type GameEventMap = {
-  droneKilled: { target: 'drone' };
+  droneKilled: { target: 'drone'; x: number; y: number; z: number };
   playerDied: Record<string, never>;
 };
 

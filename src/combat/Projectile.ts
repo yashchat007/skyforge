@@ -32,13 +32,14 @@ interface PooledProjectile {
   maxLifetime: number;
   maxRange: number;
   maxStep: number;
+  sweepRadius: number;
 }
 
 export class ProjectilePool {
   private readonly projectiles: PooledProjectile[] = [];
   private readonly freeList: PooledProjectile[] = [];
-  private readonly playerShape: RAPIER.Ball;
   private readonly enemyShape: RAPIER.Ball;
+  private readonly playerSweepShape: RAPIER.Ball;
   private readonly playerGeometry: THREE.SphereGeometry;
   private readonly enemyGeometry: THREE.SphereGeometry;
   private readonly playerMaterial: THREE.MeshStandardMaterial;
@@ -50,6 +51,7 @@ export class ProjectilePool {
   private enemyShotsFired = 0;
   private readonly lastHitPoint = new THREE.Vector3();
   private lastHitValid = false;
+  private playerHitListener: ((point: THREE.Vector3) => void) | null = null;
 
   private readonly scene: THREE.Scene;
   private readonly physics: Physics;
@@ -73,7 +75,7 @@ export class ProjectilePool {
     const pp = config.repulsor.projectile;
     const ep = config.enemyProjectile;
 
-    this.playerShape = new RAPIER.Ball(pp.radius);
+    this.playerSweepShape = new RAPIER.Ball(pp.sweepRadius);
     this.enemyShape = new RAPIER.Ball(ep.radius);
     this.playerGeometry = new THREE.SphereGeometry(pp.radius * 1.2, 8, 8);
     this.enemyGeometry = new THREE.SphereGeometry(ep.radius * 1.2, 8, 8);
@@ -153,6 +155,8 @@ export class ProjectilePool {
       maxLifetime,
       maxRange,
       maxStep,
+      sweepRadius:
+        faction === 'player' ? config.repulsor.projectile.sweepRadius : radius,
     };
     this.projectiles.push(proj);
     this.freeList.push(proj);
@@ -176,6 +180,10 @@ export class ProjectilePool {
 
   getEnemyShotsFired(): number {
     return this.enemyShotsFired;
+  }
+
+  setPlayerHitListener(listener: ((point: THREE.Vector3) => void) | null): void {
+    this.playerHitListener = listener;
   }
 
   getLastHitPoint(out: THREE.Vector3): boolean {
@@ -276,7 +284,7 @@ export class ProjectilePool {
       }
 
       const shape =
-        proj.faction === 'player' ? this.playerShape : this.enemyShape;
+        proj.faction === 'player' ? this.playerSweepShape : this.enemyShape;
       const stepLen = proj.velocity.length() * dt;
       const steps = Math.max(1, Math.ceil(stepLen / proj.maxStep));
       const subDt = dt / steps;
@@ -353,6 +361,7 @@ export class ProjectilePool {
     this.hitCounter += 1;
     if (hit.faction === 'player' && this.factions.get(hit.collider) === 'drone') {
       this.playerLandedHitCounter += 1;
+      this.playerHitListener?.(hit.point);
     }
     const body = hit.collider.parent();
     const applyImpulse = body !== null && body.isDynamic();

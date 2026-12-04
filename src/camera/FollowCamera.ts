@@ -116,8 +116,17 @@ export class FollowCamera {
   ): void {
     const dt = 1 / 60;
     this.update(dt, player);
+    this.sampleCrosshairRay(outOrigin, outDirection);
+  }
+
+  /** World ray through viewport center (crosshair). */
+  sampleCrosshairRay(
+    outOrigin: THREE.Vector3,
+    outDirection: THREE.Vector3,
+  ): void {
     outOrigin.copy(this.camera.position);
     this.camera.getWorldDirection(outDirection);
+    outDirection.normalize();
   }
 
   getWorldPositionForTest(out: THREE.Vector3): THREE.Vector3 {

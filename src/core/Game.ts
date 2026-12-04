@@ -13,6 +13,8 @@ import { ColliderFactionMap } from '../combat/ColliderFaction';
 import { ProjectilePool } from '../combat/Projectile';
 import { Repulsor } from '../combat/Repulsor';
 import { ImpactFx } from '../fx/ImpactFx';
+import { MuzzleFlash } from '../fx/MuzzleFlash';
+import { KillPopFx } from '../fx/KillPopFx';
 import { Crosshair } from '../ui/Crosshair';
 import { HealthBar } from '../ui/HealthBar';
 import { PlayerLifecycle } from '../game/PlayerLifecycle';
@@ -53,6 +55,9 @@ export class Game {
   private readonly registry: HitRegistry;
   private readonly factions: ColliderFactionMap;
   private readonly impactFx: ImpactFx;
+  private readonly muzzleFlash: MuzzleFlash;
+  private readonly killPopFx: KillPopFx;
+  private readonly muzzleScratch = new THREE.Vector3();
   readonly projectiles: ProjectilePool;
   readonly repulsor: Repulsor;
   readonly drones: DroneManager;
@@ -135,6 +140,8 @@ export class Game {
       this.physics,
       this.projectiles,
     );
+    this.muzzleFlash = new MuzzleFlash(this.scene);
+    this.killPopFx = new KillPopFx(this.scene);
     this.lifecycle = new PlayerLifecycle(this.player, this.drones, () => {});
     this.lifecycle.setAutoRespawn(false);
     this.player.setDeathHandler(() => this.lifecycle.markDead());
@@ -163,8 +170,21 @@ export class Game {
 
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
 
-    this.hud = new DebugHud(this.repulsor, this.drones);
     this.crosshair = new Crosshair();
+    this.repulsor.setFireListener(() => {
+      this.player.getMuzzleWorldPosition(this.muzzleScratch);
+      this.muzzleFlash.trigger(this.muzzleScratch);
+    });
+    this.projectiles.setPlayerHitListener((point) => {
+      this.crosshair.pulseHit();
+      this.impactFx.spawn(point);
+    });
+    this.events.on('droneKilled', (payload) => {
+      this.killPopFx.spawn(
+        this.muzzleScratch.set(payload.x, payload.y, payload.z),
+      );
+    });
+    this.hud = new DebugHud(this.repulsor, this.drones);
     this.healthBar = new HealthBar();
 
     window.addEventListener('resize', this.onResize);
@@ -380,6 +400,9 @@ export class Game {
       }
       this.drones.updateVisual(frameDt);
       this.impactFx.update(frameDt);
+      this.muzzleFlash.update(frameDt);
+      this.killPopFx.update(frameDt);
+      this.crosshair.update(frameDt);
       this.camera.update(frameDt, this.player);
       this.hud.update(frameDt, this.player);
       this.healthBar.update(
@@ -432,6 +455,8 @@ export class Game {
     this.drones.dispose();
     this.projectiles.dispose();
     this.impactFx.dispose();
+    this.muzzleFlash.dispose();
+    this.killPopFx.dispose();
     this.physics.dispose();
     this.renderer.dispose();
   }

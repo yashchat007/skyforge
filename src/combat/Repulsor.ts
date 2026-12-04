@@ -25,6 +25,7 @@ export class Repulsor {
   private readonly camera: FollowCamera;
   private readonly physics: Physics;
   private readonly projectiles: ProjectilePool;
+  private onFire: (() => void) | null = null;
 
   constructor(
     player: Player,
@@ -48,6 +49,10 @@ export class Repulsor {
 
   resetStats(): void {
     this.shotsFired = 0;
+  }
+
+  setFireListener(listener: (() => void) | null): void {
+    this.onFire = listener;
   }
 
   fixedUpdate(dt: number, input: FireInput): void {
@@ -86,6 +91,7 @@ export class Repulsor {
     this.shotsFired += 1;
     this.player.applyRecoil(this.shotDir, r.recoil.deltaV);
     this.camera.addRecoilKick(r.recoil.cameraKick);
+    this.onFire?.();
     return true;
   }
 
