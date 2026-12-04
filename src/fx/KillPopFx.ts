@@ -26,7 +26,7 @@ export class KillPopFx {
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
-    this.flashGeo = new THREE.SphereGeometry(1.35, 8, 8);
+    this.flashGeo = new THREE.SphereGeometry(2.2, 10, 10);
     this.debrisGeo = new THREE.BoxGeometry(0.85, 0.85, 0.85);
     for (let i = 0; i < POOL; i++) {
       this.free.push(this.makePop());
@@ -85,7 +85,7 @@ export class KillPopFx {
       if (!pop.active) continue;
       pop.timeLeft -= dt;
       const t = 1 - Math.max(0, pop.timeLeft) / LIFE;
-      pop.flash.scale.setScalar(1 + t * 5.5);
+      pop.flash.scale.setScalar(1 + t * 8.5);
       (pop.flash.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 1 - t);
       const travel = t * 7.5;
       for (let i = 0; i < pop.debris.length; i++) {

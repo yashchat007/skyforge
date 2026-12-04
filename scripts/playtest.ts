@@ -51,6 +51,7 @@ interface Snapshot {
   maxFrameMs: number;
   sampleSeconds: number;
   minLivingDroneDistance: number;
+  crosshairHitMarkActive: boolean;
 }
 
 const LOOK_SENS = 0.0022;
@@ -407,6 +408,24 @@ async function run(): Promise<void> {
       afterMouseX.suitBankDeg <= 2.05 && afterMouseX.suitPitchDeg <= 2.05,
       `suit tilt during look bank=${afterMouseX.suitBankDeg.toFixed(2)} pitch=${afterMouseX.suitPitchDeg.toFixed(2)}`,
     );
+    const yawSens0 = (await snap(page)).camYawDeg;
+    await mouseMoveRel(page, 100, 0);
+    await page.waitForTimeout(150);
+    const afterSens = await snap(page);
+    const dyawSens = yawDeltaDeg(yawSens0, afterSens.camYawDeg);
+    assert(
+      dyawSens >= 11.1 && dyawSens <= 14.1,
+      `100px yaw sensitivity ${dyawSens.toFixed(2)}° not in 12.6° ± 1.5°`,
+    );
+
+    const convErr = await page.evaluate(() =>
+      window.__skyforge!.measureAimConvergence30m(),
+    );
+    assert(
+      convErr <= 1.5,
+      `crosshair convergence error ${convErr.toFixed(2)}m > 1.5m at 30m`,
+    );
+
     await mouseMoveRel(page, 0, 100);
     await page.waitForTimeout(150);
     const afterMouseY = await snap(page);
@@ -625,14 +644,18 @@ async function run(): Promise<void> {
       dist30 >= 6 && dist30 <= 48,
       `no drone in hit-test range (nearest=${dist30.toFixed(0)}m)`,
     );
-    let landed = 0;
-  let dist30snap = dist30;
-    for (let attempt = 0; attempt < 2 && landed < 3; attempt++) {
+    let totalHits30 = 0;
+    let dist30snap = dist30;
+    let totalShots30 = 0;
+    let hitMarkerSeen = false;
+    for (let attempt = 0; attempt < 2 && totalHits30 < 3; attempt++) {
       const targetDrone = await page.evaluate(() => {
         const t = window.__skyforge!.getClosestDroneAim();
         return t?.alive ? t.index : 0;
       });
-      const hitsBefore30 = (await snap(page)).hits;
+      const before30 = await snap(page);
+      const hitsBefore30 = before30.hits;
+      const shotsBefore30 = before30.shots;
       await page.mouse.up({ button: 'left' });
       await page.mouse.down({ button: 'left' });
       await page.mouse.up({ button: 'left' });
@@ -651,20 +674,40 @@ async function run(): Promise<void> {
         for (let p = 0; p < 14; p++) {
           await page.waitForTimeout(30);
           const mid = await snap(page);
-          landed = mid.hits - hitsBefore30;
-          if (!savedHitFx && landed >= 1) {
+          const landedNow = mid.hits - hitsBefore30;
+          if (!savedHitFx && landedNow >= 1) {
+            let markVisible = mid.crosshairHitMarkActive;
+            for (let m = 0; !markVisible && m < 4; m++) {
+              await page.waitForTimeout(25);
+              markVisible = (await snap(page)).crosshairHitMarkActive;
+            }
+            assert(markVisible, 'hit marker not visible within 100ms of hit');
+            hitMarkerSeen = true;
             await shot(page, 'hit-marker');
             await shot(page, 'impact-spark');
             savedHitFx = true;
           }
-          if (landed >= 3) break;
+          if (landedNow >= 3) break;
         }
         await page.mouse.up({ button: 'left' });
-        if (landed >= 3) break;
+        if ((await snap(page)).hits - hitsBefore30 >= 3) break;
       }
-      dist30snap = (await snap(page)).nearestDroneDistance;
+      const afterAttempt = await snap(page);
+      dist30snap = afterAttempt.nearestDroneDistance;
+      totalShots30 += afterAttempt.shots - shotsBefore30;
+      totalHits30 += afterAttempt.hits - hitsBefore30;
     }
-    assert(landed >= 3, `expected >=3 hits (got ${landed} at ${dist30snap.toFixed(0)}m)`);
+    assert(
+      totalHits30 >= 3,
+      `expected >=3 hits (got ${totalHits30} at ${dist30snap.toFixed(0)}m)`,
+    );
+    assert(hitMarkerSeen, 'hit marker never shown during 30m hits');
+    if (totalShots30 > 0) {
+      assert(
+        totalHits30 / totalShots30 >= 0.25,
+        `30m hit ratio ${((100 * totalHits30) / totalShots30).toFixed(0)}% < 25% (${totalHits30}/${totalShots30})`,
+      );
+    }
     await shot(page, '08-hit-marker');
 
     for (let t = 0; t < 600; t++) {
@@ -681,15 +724,43 @@ async function run(): Promise<void> {
     assert(maxAttackEngaged <= 2, `max ATTACK engaged ${maxAttackEngaged} > 2`);
 
     const hpStrafeStart = (await snap(page)).hp;
+    let sawDamageFlash = false;
     await page.keyboard.down('KeyW');
     await page.keyboard.down('KeyA');
-    await page.waitForTimeout(15_000);
+    for (let tick = 0; tick < 150; tick++) {
+      await page.waitForTimeout(100);
+      const mid = await snap(page);
+      if (mid.hp < hpStrafeStart - 0.2) {
+        sawDamageFlash = await page.evaluate(() =>
+          window.__skyforge!.isDamageFlashVisible(),
+        );
+        if (sawDamageFlash) {
+          await shot(page, 'damage-flash');
+          break;
+        }
+      }
+    }
     await page.keyboard.up('KeyA');
     await page.keyboard.down('KeyD');
-    await page.waitForTimeout(15_000);
+    for (let tick = 0; tick < 150 && !sawDamageFlash; tick++) {
+      await page.waitForTimeout(100);
+      const mid = await snap(page);
+      if (mid.hp < hpStrafeStart - 0.2) {
+        sawDamageFlash = await page.evaluate(() =>
+          window.__skyforge!.isDamageFlashVisible(),
+        );
+        if (sawDamageFlash) {
+          await shot(page, 'damage-flash');
+          break;
+        }
+      }
+    }
     await page.keyboard.up('KeyD');
     await page.keyboard.up('KeyW');
     const hpStrafeEnd = (await snap(page)).hp;
+    if (hpStrafeStart - hpStrafeEnd > 0.5) {
+      assert(sawDamageFlash, 'damage flash did not fire when HP dropped during strafe');
+    }
     assert(
       hpStrafeStart - hpStrafeEnd <= 30,
       `active strafe lost ${(hpStrafeStart - hpStrafeEnd).toFixed(0)} HP in 30s (>${30})`,

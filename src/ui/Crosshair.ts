@@ -1,11 +1,13 @@
 import { config } from '../config';
 
 const style = config.crosshair;
+const HIT_MARK_MS = 0.15;
 
 export class Crosshair {
   private readonly el: HTMLElement;
   private readonly hitMark: HTMLElement;
-  private hitTime = 0;
+  private readonly arms: HTMLElement[];
+  private hitUntilMs = 0;
 
   constructor() {
     const el = document.createElement('div');
@@ -51,21 +53,53 @@ export class Crosshair {
         'box-shadow:0 0 0 2px #241800, 0 0 10px 2px #fff6b0',
         'border-radius:1px',
       ].join(';');
+    hitMark.setAttribute('data-hit-mark', '1');
     hitMark.innerHTML = `<div style="${bar(45)}"></div><div style="${bar(-45)}"></div>`;
     el.appendChild(hitMark);
     this.hitMark = hitMark;
+    this.arms = Array.from(el.querySelectorAll(':scope > div:not([data-hit-mark])'));
   }
 
   pulseHit(): void {
-    this.hitTime = 0.2;
+    this.hitUntilMs = performance.now() + HIT_MARK_MS * 1000;
     this.hitMark.style.opacity = '1';
+    for (const arm of this.arms) {
+      arm.style.filter = 'brightness(2.4)';
+      arm.style.background = '#ffe14a';
+    }
   }
 
-  update(dt: number): void {
-    if (this.hitTime <= 0) return;
-    this.hitTime -= dt;
-    const t = 1 - this.hitTime / 0.2;
-    this.hitMark.style.opacity = String(Math.max(0, 1 - t * t));
+  isHitMarkVisible(): boolean {
+    return (
+      performance.now() < this.hitUntilMs &&
+      parseFloat(this.hitMark.style.opacity || '0') > 0.35
+    );
+  }
+
+  update(_dt: number): void {
+    const remainMs = this.hitUntilMs - performance.now();
+    if (remainMs <= 0) return;
+    const remain = remainMs / 1000;
+    const t = 1 - remain / HIT_MARK_MS;
+    this.hitMark.style.opacity = String(Math.max(0, 1 - t));
+    const armFade = Math.max(0, 1 - t * 1.35);
+    const c = style.color;
+    for (const arm of this.arms) {
+      if (armFade > 0.15) {
+        arm.style.filter = `brightness(${1 + armFade * 1.8})`;
+        arm.style.background = armFade > 0.5 ? '#ffe14a' : c;
+      } else {
+        arm.style.filter = '';
+        arm.style.background = c;
+      }
+    }
+    if (remainMs <= 0) {
+      this.hitMark.style.opacity = '0';
+      for (const arm of this.arms) {
+        arm.style.filter = '';
+        arm.style.background = c;
+      }
+    }
   }
 
   setVisible(visible: boolean): void {

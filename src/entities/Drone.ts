@@ -153,6 +153,7 @@ export class Drone implements HitListener {
       this.body,
     );
     this.factionMap.register(this.collider, 'drone');
+    this.registry.register(this.collider, this);
 
     this.hitBody = physics.world.createRigidBody(
       RAPIER.RigidBodyDesc.fixed().setTranslation(spawn.x, spawn.y, spawn.z),
@@ -358,7 +359,9 @@ export class Drone implements HitListener {
     this.health.reset();
     this.brain.resetPatrol(index);
     this.registry.register(this.hitCollider, this);
+    this.registry.register(this.collider, this);
     this.factionMap.register(this.hitCollider, 'drone');
+    this.factionMap.register(this.collider, 'drone');
     this.syncHitbox();
   }
 
@@ -378,6 +381,7 @@ export class Drone implements HitListener {
     this.thrustEnabled = false;
     this.fallTimer = 0;
     this.registry.unregister(this.hitCollider);
+    this.registry.unregister(this.collider);
     this.velocity.set(
       (Math.random() - 0.5) * 2,
       1.5,
@@ -679,6 +683,7 @@ export class Drone implements HitListener {
   dispose(): void {
     if (!this.despawning) {
       this.registry.unregister(this.hitCollider);
+    this.registry.unregister(this.collider);
       this.factionMap.unregister(this.hitCollider);
       this.factionMap.unregister(this.collider);
       this.physics.world.removeRigidBody(this.body);

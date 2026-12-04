@@ -17,6 +17,15 @@ g.document = window.document;
 g.KeyboardEvent = window.KeyboardEvent;
 g.MouseEvent = window.MouseEvent;
 g.HTMLElement = window.HTMLElement;
+class FakePointerEvent extends window.MouseEvent {
+  readonly pointerType: string;
+  constructor(type: string, init: MouseEventInit & { pointerType?: string }) {
+    super(type, init);
+    this.pointerType = init.pointerType ?? 'mouse';
+  }
+}
+(window as unknown as { PointerEvent: typeof FakePointerEvent }).PointerEvent =
+  FakePointerEvent;
 
 const canvas = window.document.querySelector('#game') as HTMLCanvasElement;
 Object.defineProperty(window.document, 'pointerLockElement', {
@@ -33,8 +42,15 @@ function assert(cond: boolean, msg: string): void {
 }
 
 // --- Mouse: accumulate between frames, read once, not cleared prematurely ---
-window.document.dispatchEvent(
-  new window.MouseEvent('mousemove', { movementX: 40, movementY: 0 }),
+canvas.dispatchEvent(
+  new FakePointerEvent('pointermove', {
+    pointerId: 1,
+    pointerType: 'mouse',
+    movementX: 40,
+    movementY: 0,
+    clientX: 400,
+    clientY: 300,
+  }),
 );
 camera.updateFromInput(input);
 const yawAfterMouse = camera.getYaw();
@@ -44,8 +60,15 @@ const leftover = input.consumeMouseDelta();
 assert(leftover.x === 0 && leftover.y === 0, 'mouse delta consumed for frame');
 
 // Next frame movement still applies
-window.document.dispatchEvent(
-  new window.MouseEvent('mousemove', { movementX: 20, movementY: 0 }),
+canvas.dispatchEvent(
+  new FakePointerEvent('pointermove', {
+    pointerId: 1,
+    pointerType: 'mouse',
+    movementX: 20,
+    movementY: 0,
+    clientX: 420,
+    clientY: 300,
+  }),
 );
 const yawBefore = camera.getYaw();
 camera.updateFromInput(input);

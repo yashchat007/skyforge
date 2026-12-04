@@ -2,6 +2,8 @@ export class HealthBar {
   private readonly root: HTMLElement;
   private readonly fill: HTMLElement;
   private readonly label: HTMLElement;
+  private readonly damageFlash: HTMLElement;
+  private damageFlashUntilMs = 0;
 
   constructor() {
     const root = document.createElement('div');
@@ -39,15 +41,44 @@ export class HealthBar {
       textShadow: '0 1px 3px rgba(0,0,0,0.85)',
       pointerEvents: 'none',
     });
+    const damageFlash = document.createElement('div');
+    damageFlash.setAttribute('data-damage-flash', '1');
+    Object.assign(damageFlash.style, {
+      position: 'fixed',
+      inset: '0',
+      pointerEvents: 'none',
+      opacity: '0',
+      zIndex: '9',
+      boxShadow: 'inset 0 0 90px 28px rgba(255, 28, 28, 0.72)',
+      transition: 'opacity 0.04s linear',
+    });
+    document.body.appendChild(damageFlash);
     root.appendChild(label);
     root.appendChild(fill);
     document.body.appendChild(root);
     this.root = root;
     this.fill = fill;
     this.label = label;
+    this.damageFlash = damageFlash;
   }
 
-  update(hp: number, maxHp: number, dronesRemaining?: number): void {
+  pulseDamage(): void {
+    this.damageFlashUntilMs = performance.now() + 220;
+    this.damageFlash.style.opacity = '1';
+    this.root.style.outline = '2px solid rgba(255, 90, 90, 0.95)';
+    this.fill.style.filter = 'brightness(1.65)';
+  }
+
+  isDamageFlashActive(): boolean {
+    return performance.now() < this.damageFlashUntilMs;
+  }
+
+  update(hp: number, maxHp: number, dronesRemaining?: number, _dt = 0): void {
+    if (performance.now() >= this.damageFlashUntilMs && this.damageFlash.style.opacity !== '0') {
+      this.damageFlash.style.opacity = '0';
+      this.root.style.outline = '';
+      this.fill.style.filter = '';
+    }
     const ratio = Math.max(0, Math.min(1, hp / maxHp));
     this.fill.style.transform = `scaleX(${ratio})`;
     if (ratio < 0.35) {
@@ -71,6 +102,7 @@ export class HealthBar {
 
   dispose(): void {
     document.body.style.boxShadow = 'none';
+    this.damageFlash.remove();
     this.root.remove();
   }
 }

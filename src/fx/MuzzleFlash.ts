@@ -12,7 +12,7 @@ export class MuzzleFlash {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    this.mesh = new THREE.Mesh(new THREE.SphereGeometry(0.22, 6, 6), mat);
+    this.mesh = new THREE.Mesh(new THREE.SphereGeometry(0.1, 5, 5), mat);
     this.mesh.visible = false;
     scene.add(this.mesh);
   }
@@ -20,18 +20,18 @@ export class MuzzleFlash {
   trigger(position: THREE.Vector3): void {
     this.mesh.position.copy(position);
     this.mesh.visible = true;
-    this.timeLeft = 0.07;
-    (this.mesh.material as THREE.MeshBasicMaterial).opacity = 0.95;
-    this.mesh.scale.setScalar(1);
+    this.timeLeft = 0.05;
+    (this.mesh.material as THREE.MeshBasicMaterial).opacity = 0.72;
+    this.mesh.scale.setScalar(0.85);
   }
 
   update(dt: number): void {
     if (this.timeLeft <= 0) return;
     this.timeLeft -= dt;
-    const t = 1 - this.timeLeft / 0.07;
-    this.mesh.scale.setScalar(1 + t * 2.2);
+    const t = 1 - this.timeLeft / 0.05;
+    this.mesh.scale.setScalar(0.85 + t * 0.65);
     const mat = this.mesh.material as THREE.MeshBasicMaterial;
-    mat.opacity = Math.max(0, 0.95 * (1 - t));
+    mat.opacity = Math.max(0, 0.72 * (1 - t));
     if (this.timeLeft <= 0) {
       this.mesh.visible = false;
     }

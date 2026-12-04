@@ -45,6 +45,7 @@ export interface SkyforgePlaytestSnapshot {
   maxFrameMs: number;
   sampleSeconds: number;
   minLivingDroneDistance: number;
+  crosshairHitMarkActive: boolean;
 }
 
 export function installPlaytestApi(game: Game): void {
@@ -244,6 +245,7 @@ export function installPlaytestApi(game: Game): void {
         sampleSeconds,
         minLivingDroneDistance:
           minLivingDroneDistance === Infinity ? 999 : minLivingDroneDistance,
+        crosshairHitMarkActive: game.isCrosshairHitMarked(),
       };
     },
 
@@ -317,6 +319,7 @@ export function installPlaytestApi(game: Game): void {
       const target = drone.physicsPosition.clone();
       target.y += 0.35;
 
+      game.camera.update(0, game.player);
       const cam = game.camera.camera;
       cam.getWorldDirection(fwd);
       const to = target.sub(cam.position);
@@ -359,6 +362,7 @@ export function installPlaytestApi(game: Game): void {
       }
       if (!target) return null;
 
+      game.camera.update(0, game.player);
       const cam = game.camera.camera;
       cam.getWorldDirection(fwd);
       const to = target.sub(cam.position);
@@ -637,6 +641,59 @@ export function installPlaytestApi(game: Game): void {
         if (game.arena.pointInsideCarrierCollider(p.x, p.y, p.z)) n += 1;
       }
       return n;
+    },
+
+    measureAimConvergence30m(): number {
+      const savedPos = game.player.physicsPosition.clone();
+      const savedYaw = game.camera.getYaw();
+      const savedPitch = game.camera.getPitchRadians();
+      game.player.setTestState(0, 22, 8, 0, 0, 0, 22);
+      game.camera.setTestView(Math.PI, config.camera.initialPitch);
+      game.camera.update(0, game.player);
+      const origin = new THREE.Vector3();
+      const dir = new THREE.Vector3();
+      game.camera.sampleCrosshairRay(origin, dir);
+      const boxPos = origin.clone().addScaledVector(dir, 30);
+      const body = game.physics.addStaticBox(
+        { x: 0.45, y: 0.45, z: 0.45 },
+        boxPos,
+      );
+      const dt = 1 / config.physics.fixedHz;
+      game.physics.step(dt);
+      game.repulsor.forceCooldownReady();
+      game.projectiles.clearLastHit();
+      const aim = new THREE.Vector3();
+      game.repulsor.fireShotAtView();
+      game.repulsor.getLastAimPoint(aim);
+      for (let i = 0; i < 90; i++) {
+        game.projectiles.fixedUpdate(dt);
+        game.physics.step(dt);
+      }
+      const hit = new THREE.Vector3();
+      let err = 999;
+      if (game.projectiles.getLastHitPoint(hit)) {
+        err = hit.distanceTo(aim);
+      }
+      game.physics.world.removeRigidBody(body);
+      game.player.setTestState(
+        savedPos.x,
+        savedPos.y,
+        savedPos.z,
+        0,
+        0,
+        0,
+        savedPos.y,
+      );
+      game.camera.setTestView(savedYaw, savedPitch);
+      return err;
+    },
+
+    isCrosshairHitVisible(): boolean {
+      return game.isCrosshairHitMarked();
+    },
+
+    isDamageFlashVisible(): boolean {
+      return game.isDamageFlashActive();
     },
 
     snapViewToCarrierFeature(feature: 'runway' | 'island' | 'rotor'): void {

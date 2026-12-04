@@ -88,7 +88,8 @@ export class FollowCamera {
   }
 
   getYawDegrees(): number {
-    return THREE.MathUtils.radToDeg(this.yaw);
+    const deg = THREE.MathUtils.radToDeg(this.yaw);
+    return ((deg % 360) + 360) % 360;
   }
 
   getPitchRadians(): number {
@@ -153,11 +154,8 @@ export class FollowCamera {
     outOrigin: THREE.Vector3,
     outDirection: THREE.Vector3,
   ): void {
-    if (!this.initialized) {
-      this.update(0, player);
-    } else {
-      this.applyViewOrientation();
-    }
+    // Match rendered eye position/orientation so the ray goes through screen center.
+    this.update(0, player);
     this.sampleCrosshairRay(outOrigin, outDirection);
   }
 

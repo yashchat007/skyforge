@@ -76,6 +76,7 @@ export class Game {
   private rafId = 0;
   private lastObjectiveCurrent = -1;
   private endOverlayShown = false;
+  private lastHpForDamageFx: number = config.playerLife.maxHp;
   private introTimeLeft = 0;
   private controlsUnlocked = false;
   private readonly hintEl: HTMLElement | null;
@@ -190,9 +191,8 @@ export class Game {
       this.player.getMuzzleWorldPosition(this.muzzleScratch);
       this.muzzleFlash.trigger(this.muzzleScratch);
     });
-    this.projectiles.setPlayerHitListener((point) => {
+    this.projectiles.setPlayerHitListener(() => {
       this.crosshair.pulseHit();
-      this.impactFx.spawn(point);
     });
     this.events.on('droneKilled', (payload) => {
       this.killPopFx.spawn(
@@ -244,6 +244,7 @@ export class Game {
     }
     this.lastObjectiveCurrent = -1;
     this.endOverlayShown = false;
+    this.lastHpForDamageFx = this.player.getMaxHp();
   }
 
   private resumeFromPause(): void {
@@ -269,6 +270,7 @@ export class Game {
     this.impactFx.clearAll();
     this.repulsor.resetStats();
     this.player.resetMissionStats();
+    this.lastHpForDamageFx = this.player.getMaxHp();
     this.arena.resetCrates();
     this.objective.setVisible(false);
     this.briefing.setVisible(true);
@@ -435,10 +437,16 @@ export class Game {
       const camDist = this.camera.getDistanceToPlayer(this.player);
       this.player.setSuitMeshVisible(camDist > 2.85);
       this.hud.update(frameDt, this.player);
+      const hpNow = this.player.getHp();
+      if (hpNow < this.lastHpForDamageFx - 0.01) {
+        this.healthBar.pulseDamage();
+      }
+      this.lastHpForDamageFx = hpNow;
       this.healthBar.update(
-        this.player.getHp(),
+        hpNow,
         this.player.getMaxHp(),
         this.drones.getAliveCount(),
+        frameDt,
       );
       this.healthBar.setVignette(this.player.getHitVignette());
       this.updateMissionUi(frameDt);
@@ -469,6 +477,14 @@ export class Game {
 
   areControlsUnlocked(): boolean {
     return this.controlsUnlocked;
+  }
+
+  isCrosshairHitMarked(): boolean {
+    return this.crosshair.isHitMarkVisible();
+  }
+
+  isDamageFlashActive(): boolean {
+    return this.healthBar.isDamageFlashActive();
   }
 
   getRenderer(): THREE.WebGLRenderer {

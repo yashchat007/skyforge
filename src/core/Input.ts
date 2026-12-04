@@ -34,8 +34,6 @@ export class Input implements FireInput {
     window.addEventListener('keyup', this.onKeyUp);
     document.addEventListener('pointerlockchange', this.onLockChange);
     this.canvas.addEventListener('click', this.onCanvasClick);
-    document.addEventListener('mousemove', this.onMouseMove);
-    document.addEventListener('pointermove', this.onPointerMove);
     this.canvas.addEventListener('pointermove', this.onPointerMove);
     this.canvas.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mouseup', this.onMouseUp);
@@ -103,27 +101,13 @@ export class Input implements FireInput {
     }
   }
 
-  private readonly onMouseMove = (e: MouseEvent): void => {
-    const locked = document.pointerLockElement === this.canvas;
-    if (
-      !locked &&
-      this.playtestHarness &&
-      e.movementX === 0 &&
-      e.movementY === 0
-    ) {
-      return;
-    }
-    this.applyLookDelta(e);
-  };
-
   private readonly onPointerMove = (e: PointerEvent): void => {
     if (e.pointerType !== 'mouse') return;
     const locked = document.pointerLockElement === this.canvas;
     if (
       !locked &&
       this.playtestHarness &&
-      e.target !== this.canvas &&
-      e.currentTarget === document
+      e.target !== this.canvas
     ) {
       return;
     }
@@ -288,8 +272,6 @@ export class Input implements FireInput {
     window.removeEventListener('keyup', this.onKeyUp);
     document.removeEventListener('pointerlockchange', this.onLockChange);
     this.canvas.removeEventListener('click', this.onCanvasClick);
-    document.removeEventListener('mousemove', this.onMouseMove);
-    document.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('mousedown', this.onMouseDown);
     window.removeEventListener('mouseup', this.onMouseUp);
