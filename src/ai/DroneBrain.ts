@@ -84,6 +84,7 @@ export class DroneBrain {
     hasAttackToken: boolean,
     peers: ReadonlyArray<{ physicsPosition: THREE.Vector3 }>,
     aggroEnabled = true,
+    allowFire = true,
   ): { steering: DroneSteering; fire: DroneFireRequest } {
     this.position.copy(selfPos);
     if (this.state === DroneState.DEAD) {
@@ -154,6 +155,7 @@ export class DroneBrain {
     this.fireScratch.shouldFire = false;
 
     if (
+      allowFire &&
       this.state === DroneState.ATTACK &&
       hasAttackToken &&
       this.fireCooldown <= 0 &&

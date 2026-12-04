@@ -8,6 +8,16 @@ async function bootstrap(): Promise<void> {
     throw new Error('Canvas #game not found');
   }
   const game = new Game(canvas);
+  const params = new URLSearchParams(window.location.search);
+  if (
+    params.has('debug') ||
+    import.meta.env.MODE === 'development' ||
+    import.meta.env.MODE === 'preview' ||
+    window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1'
+  ) {
+    game.enablePlaytestHook();
+  }
   game.start();
 }
 

@@ -96,6 +96,10 @@ export class DroneManager {
     this.missionElapsed = 0;
   }
 
+  isCombatGraceActive(): boolean {
+    return this.missionElapsed < d.combatGraceSec;
+  }
+
   isSimActive(): boolean {
     return this.simActive;
   }
@@ -133,9 +137,16 @@ export class DroneManager {
 
     this.reconcileAttackTokens(this.aliveScratch);
 
+    const allowFire = !this.isCombatGraceActive();
     for (const drone of this.aliveScratch) {
       const hasToken = this.attackTokens.has(drone);
-      drone.fixedUpdate(dt, player, hasToken, this.aliveScratch, (origin, dir) => {
+      drone.fixedUpdate(
+        dt,
+        player,
+        hasToken,
+        allowFire,
+        this.aliveScratch,
+        (origin, dir) => {
         this.projectiles.spawnEnemy(
           origin,
           dir,

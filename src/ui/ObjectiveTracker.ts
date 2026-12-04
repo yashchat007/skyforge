@@ -8,8 +8,9 @@ export class ObjectiveTracker {
     root.id = 'mission-objective';
     Object.assign(root.style, {
       position: 'fixed',
-      left: '16px',
-      top: '16px',
+      left: '50%',
+      top: '14px',
+      transform: 'translateX(-50%)',
       padding: '8px 12px',
       background: 'rgba(8, 12, 20, 0.55)',
       border: '1px solid rgba(140, 190, 255, 0.28)',
@@ -38,9 +39,9 @@ export class ObjectiveTracker {
     if (this.pulseTimer > 0) {
       this.pulseTimer -= dt;
       const s = 1 + 0.06 * Math.sin(this.pulseTimer * 24);
-      this.root.style.transform = `scale(${s})`;
+      this.root.style.transform = `translateX(-50%) scale(${s})`;
     } else {
-      this.root.style.transform = 'scale(1)';
+      this.root.style.transform = 'translateX(-50%) scale(1)';
     }
   }
 

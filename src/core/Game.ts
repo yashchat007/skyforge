@@ -24,6 +24,7 @@ import { ObjectiveTracker } from '../ui/ObjectiveTracker';
 import { PauseOverlay } from '../ui/PauseOverlay';
 import { MissionEndOverlay } from '../ui/MissionEndOverlay';
 import { DroneMarkers } from '../ui/DroneMarkers';
+import { installPlaytestApi } from '../debug/PlaytestApi';
 
 const fixedDt = 1 / config.physics.fixedHz;
 const maxFrameDt = config.physics.maxFrameDt;
@@ -38,9 +39,10 @@ export class Game {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
   readonly physics: Physics;
-  private readonly input: Input;
+  readonly input: Input;
   readonly player: Player;
-  private readonly camera: FollowCamera;
+  readonly camera: FollowCamera;
+  readonly canvas: HTMLCanvasElement;
   private readonly hud: DebugHud;
   readonly arena: Arena;
   private readonly registry: HitRegistry;
@@ -68,8 +70,6 @@ export class Game {
   private controlsUnlocked = false;
   private readonly hintEl: HTMLElement | null;
   private readonly droneMarkers: DroneMarkers;
-
-  private readonly canvas: HTMLCanvasElement;
 
   /** Headless / verification: fixed steps executed on the last updateSim call. */
   lastFixedSteps = 0;
@@ -122,6 +122,7 @@ export class Game {
       this.canvas.clientWidth / Math.max(1, this.canvas.clientHeight),
     );
     this.camera.setPhysics(this.physics);
+    this.camera.bindPlayerCollider(this.player);
     this.camera.setTestView(config.camera.initialYaw, config.camera.initialPitch);
     this.repulsor = new Repulsor(
       this.player,
@@ -372,7 +373,11 @@ export class Game {
       this.impactFx.update(frameDt);
       this.camera.update(frameDt, this.player);
       this.hud.update(frameDt, this.player);
-      this.healthBar.update(this.player.getHp(), this.player.getMaxHp());
+      this.healthBar.update(
+        this.player.getHp(),
+        this.player.getMaxHp(),
+        this.drones.getAliveCount(),
+      );
       this.healthBar.setVignette(this.player.getHitVignette());
       this.updateMissionUi(frameDt);
       if (
@@ -388,9 +393,16 @@ export class Game {
       }
 
       this.renderer.render(this.scene, this.camera.camera);
+      if (window.__skyforge) {
+        window.__skyforge.tickFrame(frameDt);
+      }
       this.input.endFrame(steps);
     };
     this.rafId = requestAnimationFrame(loop);
+  }
+
+  enablePlaytestHook(): void {
+    installPlaytestApi(this);
   }
 
   stop(): void {
@@ -399,6 +411,7 @@ export class Game {
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     window.removeEventListener('resize', this.onResize);
     this.input.dispose();
+    this.hud.dispose();
     this.crosshair.dispose();
     this.healthBar.dispose();
     this.briefing.dispose();

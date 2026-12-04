@@ -1,5 +1,6 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { config } from '../config';
+import { COLLIDER_WORLD_STATIC } from './CollisionGroups';
 
 const g = config.physics.gravity;
 
@@ -33,7 +34,7 @@ export class Physics {
       halfExtents.x,
       halfExtents.y,
       halfExtents.z,
-    );
+    ).setCollisionGroups(COLLIDER_WORLD_STATIC);
     this.world.createCollider(colliderDesc, body);
     return body;
   }

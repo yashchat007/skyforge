@@ -125,7 +125,7 @@ function stepWorld(
     for (const dr of extraDrones) {
       if (!dr.shouldSimulate()) continue;
       const peers = extraDrones.filter((other) => other.shouldSimulate());
-      dr.fixedUpdate(fixedDt, h.player, true, peers, () => {});
+      dr.fixedUpdate(fixedDt, h.player, true, true, peers, () => {});
     }
     h.projectiles.fixedUpdate(fixedDt);
     h.physics.step(fixedDt);

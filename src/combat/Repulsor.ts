@@ -102,19 +102,21 @@ export class Repulsor {
       z: direction.z * inv,
     };
     const hits: RAPIER.RayColliderIntersection[] = [];
+    const playerHandle = this.player.collider.handle;
     this.physics.world.intersectionsWithRay(
       this.ray,
       r.aimMaxDistance,
       true,
       (intersect) => {
+        const collider = intersect.collider;
+        if (collider.isSensor()) return true;
+        if (collider.handle === playerHandle) return true;
         hits.push(intersect);
         return true;
       },
     );
     hits.sort((a, b) => a.timeOfImpact - b.timeOfImpact);
-    const picked = hits.find(
-      (hit) => hit.collider.handle !== this.player.collider.handle,
-    );
+    const picked = hits[0];
     const pickedToi = picked?.timeOfImpact ?? null;
     if (pickedToi !== null) {
       const p = this.ray.pointAt(pickedToi);

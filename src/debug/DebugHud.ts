@@ -11,6 +11,7 @@ export class DebugHud {
   private fpsAccum = 0;
   private textAccum = 0;
   private displayFps = 0;
+  private visible = false;
 
   private readonly repulsor: Repulsor;
   private readonly drones: DroneManager;
@@ -23,9 +24,35 @@ export class DebugHud {
       throw new Error('#hud element not found');
     }
     this.el = el;
+    this.el.style.display = 'none';
+    window.addEventListener('keydown', this.onKeyDown);
+  }
+
+  private readonly onKeyDown = (e: KeyboardEvent): void => {
+    if (e.code !== 'F3') return;
+    this.visible = !this.visible;
+    this.el.style.display = this.visible ? 'block' : 'none';
+  };
+
+  isVisible(): boolean {
+    return this.visible;
+  }
+
+  getDisplayFps(): number {
+    return this.displayFps;
   }
 
   update(dt: number, player: Player): void {
+    if (!this.visible) {
+      this.frameCount += 1;
+      this.fpsAccum += dt;
+      if (this.fpsAccum >= hudCfg.fpsRefreshInterval) {
+        this.displayFps = Math.round(this.frameCount / this.fpsAccum);
+        this.frameCount = 0;
+        this.fpsAccum = 0;
+      }
+      return;
+    }
     this.frameCount += 1;
     this.fpsAccum += dt;
     if (this.fpsAccum >= hudCfg.fpsRefreshInterval) {
@@ -56,6 +83,10 @@ export class DebugHud {
       `drones: ${this.drones.getAliveCount()}`,
       `ai: P${counts.PATROL ?? 0} C${counts.CHASE ?? 0} A${counts.ATTACK ?? 0}`,
     ].join('\n');
+  }
+
+  dispose(): void {
+    window.removeEventListener('keydown', this.onKeyDown);
   }
 }
 

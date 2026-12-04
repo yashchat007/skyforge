@@ -85,32 +85,76 @@ export class Player implements HitListener {
 
   constructor(physics: Physics, scene: THREE.Scene, events: Events | null = null) {
     this.events = events;
-    const capGeo = new THREE.CapsuleGeometry(
-      pCfg.capsuleRadius,
-      pCfg.capsuleHalfHeight * 2,
-      pCfg.capsuleRadialSegments,
-      pCfg.capsuleHeightSegments,
-    );
-    const capMat = new THREE.MeshLambertMaterial({
-      color: pCfg.meshColor,
+    const suitMat = new THREE.MeshStandardMaterial({
+      color: pCfg.suitColor,
+      metalness: 0.35,
+      roughness: 0.55,
       flatShading: true,
     });
-    const capsule = new THREE.Mesh(capGeo, capMat);
-    capsule.position.y = pCfg.capsuleHalfHeight + pCfg.capsuleRadius;
-    this.visualBody.add(capsule);
-
-    const visorGeo = new THREE.BoxGeometry(
-      pCfg.visorSize.x,
-      pCfg.visorSize.y,
-      pCfg.visorSize.z,
-    );
-    const visorMat = new THREE.MeshLambertMaterial({
+    const accentMat = new THREE.MeshStandardMaterial({
+      color: pCfg.accentColor,
+      metalness: 0.2,
+      roughness: 0.45,
+      flatShading: true,
+    });
+    const visorMat = new THREE.MeshStandardMaterial({
       color: pCfg.visorColor,
+      metalness: 0.85,
+      roughness: 0.15,
+      emissive: 0x224466,
+      emissiveIntensity: 0.35,
       flatShading: true,
     });
-    const visor = new THREE.Mesh(visorGeo, visorMat);
-    visor.position.set(0, pCfg.visorOffsetY, pCfg.visorOffsetZ);
+    const bootMat = new THREE.MeshStandardMaterial({
+      color: pCfg.bootColor,
+      metalness: 0.55,
+      roughness: 0.35,
+      emissive: 0x1155aa,
+      emissiveIntensity: 0.25,
+      flatShading: true,
+    });
+
+    const torso = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.38, 0.72, 8, 12),
+      suitMat,
+    );
+    torso.position.y = 1.05;
+    this.visualBody.add(torso);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 10), suitMat);
+    head.position.y = 1.62;
+    this.visualBody.add(head);
+
+    const visor = new THREE.Mesh(
+      new THREE.BoxGeometry(
+        pCfg.visorSize.x,
+        pCfg.visorSize.y,
+        pCfg.visorSize.z,
+      ),
+      visorMat,
+    );
+    visor.position.set(0, 1.64, 0.2);
     this.visualBody.add(visor);
+
+    const shoulderL = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 0.34), accentMat);
+    shoulderL.position.set(-0.42, 1.38, 0);
+    const shoulderR = shoulderL.clone();
+    shoulderR.position.x = 0.42;
+    this.visualBody.add(shoulderL, shoulderR);
+
+    const armL = new THREE.Mesh(new THREE.CapsuleGeometry(0.1, 0.42, 6, 8), suitMat);
+    armL.position.set(-0.48, 1.02, 0.08);
+    armL.rotation.z = 0.2;
+    const armR = armL.clone();
+    armR.position.x = 0.48;
+    armR.rotation.z = -0.2;
+    this.visualBody.add(armL, armR);
+
+    const bootL = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.28, 0.34), bootMat);
+    bootL.position.set(-0.18, 0.36, 0.04);
+    const bootR = bootL.clone();
+    bootR.position.x = 0.18;
+    this.visualBody.add(bootL, bootR);
 
     this.group.add(this.visualBody);
     scene.add(this.group);
@@ -473,8 +517,19 @@ export class Player implements HitListener {
 
     this.fixedStepDt = dt;
     this.frictionAppliedHandles.clear();
-    this.horizontalThrustInput = this.getHorizontalWishDir(input, cameraYaw).lengthSq() >
-      phys.movementEpsilonSq;
+    const wishHoriz = this.getHorizontalWishDir(input, cameraYaw);
+    const hvelPlanar = this.tangentScratch.set(this.velocity.x, 0, this.velocity.z);
+    if (wishHoriz.lengthSq() > phys.movementEpsilonSq) {
+      wishHoriz.normalize();
+      if (hvelPlanar.lengthSq() < phys.movementEpsilonSq) {
+        this.horizontalThrustInput = true;
+      } else {
+        hvelPlanar.normalize();
+        this.horizontalThrustInput = wishHoriz.dot(hvelPlanar) > 0.12;
+      }
+    } else {
+      this.horizontalThrustInput = false;
+    }
 
     const thrust = this.computeForces(input, cameraYaw, boosting);
     this.thrustMagnitude = thrust.length();

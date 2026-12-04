@@ -1,15 +1,17 @@
 export class HealthBar {
   private readonly root: HTMLElement;
   private readonly fill: HTMLElement;
+  private readonly label: HTMLElement;
 
   constructor() {
     const root = document.createElement('div');
     root.id = 'health-bar';
     Object.assign(root.style, {
       position: 'fixed',
-      left: '16px',
-      bottom: '20px',
-      width: '180px',
+      left: '50%',
+      bottom: '22px',
+      transform: 'translateX(-50%)',
+      width: 'min(320px, 70vw)',
       height: '10px',
       background: 'rgba(0,0,0,0.45)',
       border: '1px solid rgba(200,230,255,0.35)',
@@ -25,13 +27,27 @@ export class HealthBar {
       transformOrigin: 'left center',
       transition: 'transform 0.08s linear',
     });
+    const label = document.createElement('div');
+    Object.assign(label.style, {
+      position: 'absolute',
+      left: '0',
+      right: '0',
+      bottom: '14px',
+      textAlign: 'center',
+      font: '12px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace',
+      color: '#d8ecff',
+      textShadow: '0 1px 3px rgba(0,0,0,0.85)',
+      pointerEvents: 'none',
+    });
+    root.appendChild(label);
     root.appendChild(fill);
     document.body.appendChild(root);
     this.root = root;
     this.fill = fill;
+    this.label = label;
   }
 
-  update(hp: number, maxHp: number): void {
+  update(hp: number, maxHp: number, dronesRemaining?: number): void {
     const ratio = Math.max(0, Math.min(1, hp / maxHp));
     this.fill.style.transform = `scaleX(${ratio})`;
     if (ratio < 0.35) {
@@ -39,6 +55,9 @@ export class HealthBar {
     } else {
       this.fill.style.background = 'linear-gradient(90deg, #2a8f5c, #5cf0a0)';
     }
+    const droneText =
+      dronesRemaining !== undefined ? ` · Drones ${dronesRemaining}` : '';
+    this.label.textContent = `HP ${Math.ceil(hp)} / ${maxHp}${droneText}`;
   }
 
   setVignette(intensity: number): void {

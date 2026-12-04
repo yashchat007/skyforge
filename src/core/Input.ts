@@ -13,6 +13,7 @@ export class Input implements FireInput {
   pointerLocked = false;
   private fireDown = false;
   private allowPointerLockRequest = true;
+  private suppressFireFrames = 0;
 
   private readonly canvas: HTMLCanvasElement;
 
@@ -47,8 +48,12 @@ export class Input implements FireInput {
   };
 
   private readonly onLockChange = (): void => {
+    const wasLocked = this.pointerLocked;
     this.pointerLocked = document.pointerLockElement === this.canvas;
     if (!this.pointerLocked) {
+      this.fireDown = false;
+    } else if (!wasLocked) {
+      this.suppressFireFrames = 2;
       this.fireDown = false;
     }
   };
@@ -83,9 +88,10 @@ export class Input implements FireInput {
   };
 
   private readonly onMouseDown = (e: MouseEvent): void => {
-    if (e.button === 0 && this.pointerLocked) {
-      this.fireDown = true;
-    }
+    if (e.button !== 0) return;
+    if (!this.pointerLocked) return;
+    if (this.suppressFireFrames > 0) return;
+    this.fireDown = true;
   };
 
   private readonly onMouseUp = (e: MouseEvent): void => {
@@ -96,6 +102,9 @@ export class Input implements FireInput {
 
   /** Clear latched key presses after the sim consumed at least one fixed step. */
   endFrame(fixedStepsRan: number): void {
+    if (this.suppressFireFrames > 0) {
+      this.suppressFireFrames -= 1;
+    }
     if (fixedStepsRan > 0) {
       this.pressed.clear();
     }

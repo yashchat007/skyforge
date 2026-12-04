@@ -15,6 +15,7 @@ import { TargetDummy } from '../src/entities/TargetDummy';
 import { ImpactFx } from '../src/fx/ImpactFx';
 import { Physics } from '../src/physics/Physics';
 import { Arena } from '../src/world/Arena';
+import { COLLIDER_DYNAMIC_PROP } from '../src/physics/CollisionGroups';
 import type { FireInput } from '../src/core/Input';
 
 const fixedDt = 1 / config.physics.fixedHz;
@@ -185,9 +186,9 @@ async function testCrateImpulse(): Promise<boolean> {
       .setCanSleep(false),
   );
   h.physics.world.createCollider(
-    RAPIER.ColliderDesc.cuboid(hx, hx, hx).setDensity(
-      40 / (8 * hx * hx * hx),
-    ),
+    RAPIER.ColliderDesc.cuboid(hx, hx, hx)
+      .setDensity(40 / (8 * hx * hx * hx))
+      .setCollisionGroups(COLLIDER_DYNAMIC_PROP),
     body,
   );
   h.physics.step(fixedDt);

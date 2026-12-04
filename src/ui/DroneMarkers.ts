@@ -1,6 +1,9 @@
 import * as THREE from 'three';
+import { config } from '../config';
 import type { Drone } from '../entities/Drone';
 import type { FollowCamera } from '../camera/FollowCamera';
+
+const markerMinDist = config.drone.markerMinDistance;
 
 export class DroneMarkers {
   private readonly layer: HTMLElement;
@@ -44,6 +47,7 @@ export class DroneMarkers {
         color: '#ffb4b4',
         textShadow: '0 1px 3px rgba(0,0,0,0.9)',
         transform: 'translate(-50%, -50%)',
+        whiteSpace: 'pre',
       });
       this.layer.appendChild(el);
       this.markers.push(el);
@@ -53,6 +57,12 @@ export class DroneMarkers {
     }
 
     const v = new THREE.Vector3();
+    const offScreen: Array<{
+      el: HTMLDivElement;
+      angle: number;
+      dist: number;
+    }> = [];
+
     for (let i = 0; i < alive.length; i++) {
       const drone = alive[i]!;
       const el = this.markers[i]!;
@@ -66,40 +76,38 @@ export class DroneMarkers {
         v.z < 1 &&
         Math.abs(v.x) <= 1 &&
         Math.abs(v.y) <= 1;
-      let x: number;
-      let y: number;
       if (onScreen) {
-        x = ((v.x + 1) * 0.5) * viewportWidth;
-        y = ((-v.y + 1) * 0.5) * viewportHeight;
+        const x = ((v.x + 1) * 0.5) * viewportWidth;
+        const y = ((-v.y + 1) * 0.5) * viewportHeight;
         const pad = 18;
-        el.textContent = `┏┓ ${dist.toFixed(0)}m\n┗┛`;
+        el.textContent = dist > markerMinDist ? `┏ ┓\n${dist.toFixed(0)}m\n┗ ┛` : '';
         el.style.left = `${Math.min(viewportWidth - pad, Math.max(pad, x))}px`;
         el.style.top = `${Math.min(viewportHeight - pad, Math.max(pad, y))}px`;
+        el.style.transform = 'translate(-50%, -50%)';
       } else {
-        const dx = v.x;
-        const dy = v.y;
-        const angle = Math.atan2(dy, dx);
-        const margin = 28;
-        const cx = viewportWidth * 0.5;
-        const cy = viewportHeight * 0.5;
-        const hw = viewportWidth * 0.5 - margin;
-        const hh = viewportHeight * 0.5 - margin;
-        const cos = Math.cos(angle);
-        const sin = Math.sin(angle);
-        const t = Math.min(
-          Math.abs(cos) > 1e-4 ? hw / Math.abs(cos) : Number.POSITIVE_INFINITY,
-          Math.abs(sin) > 1e-4 ? hh / Math.abs(sin) : Number.POSITIVE_INFINITY,
-        );
-        x = cx + cos * t;
-        y = cy + sin * t;
-        const deg = (angle * 180) / Math.PI;
-        el.textContent = `▶ ${dist.toFixed(0)}m`;
-        el.style.left = `${x}px`;
-        el.style.top = `${y}px`;
-        el.style.transform = `translate(-50%, -50%) rotate(${deg + 90}deg)`;
-        continue;
+        const angle = Math.atan2(v.y, v.x);
+        offScreen.push({ el, angle, dist });
       }
-      el.style.transform = 'translate(-50%, -50%)';
+    }
+
+    if (offScreen.length === 0) return;
+
+    offScreen.sort((a, b) => a.angle - b.angle);
+    const cx = viewportWidth * 0.5;
+    const cy = viewportHeight * 0.5;
+    const ringR = Math.min(viewportWidth, viewportHeight) * 0.42;
+    const fan = Math.min(Math.PI / 5, (Math.PI * 2) / Math.max(1, offScreen.length));
+    const mid = (offScreen.length - 1) * 0.5;
+    for (let i = 0; i < offScreen.length; i++) {
+      const entry = offScreen[i]!;
+      const spread = entry.angle + (i - mid) * fan;
+      const x = cx + Math.cos(spread) * ringR;
+      const y = cy + Math.sin(spread) * ringR;
+      const deg = (entry.angle * 180) / Math.PI;
+      entry.el.textContent = `▶ ${entry.dist.toFixed(0)}m`;
+      entry.el.style.left = `${x}px`;
+      entry.el.style.top = `${y}px`;
+      entry.el.style.transform = `translate(-50%, -50%) rotate(${deg + 90}deg)`;
     }
   }
 

@@ -71,32 +71,45 @@ export class Drone implements HitListener {
 
     this.group.scale.setScalar(d.visualScale);
 
-    const bodyMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.9, 0.35, 0.9),
-      new THREE.MeshLambertMaterial({ color: d.bodyColor, flatShading: true }),
-    );
+    const hullMat = new THREE.MeshStandardMaterial({
+      color: d.bodyColor,
+      metalness: 0.5,
+      roughness: 0.4,
+      flatShading: true,
+    });
+    const bodyMesh = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.22, 0.42), hullMat);
     this.mesh = bodyMesh;
+    const wingL = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.06, 0.22), hullMat);
+    wingL.position.set(-0.52, 0, 0);
+    const wingR = wingL.clone();
+    wingR.position.x = 0.52;
     this.emitter = new THREE.Mesh(
-      new THREE.SphereGeometry(0.14, 8, 8),
-      new THREE.MeshLambertMaterial({
-        color: 0xaa1122,
+      new THREE.SphereGeometry(0.16, 10, 10),
+      new THREE.MeshStandardMaterial({
+        color: 0xff1122,
         emissive: d.accentColor,
-        emissiveIntensity: 1.4,
+        emissiveIntensity: 3.2,
+        metalness: 0.15,
+        roughness: 0.25,
         flatShading: true,
       }),
     );
-    this.emitter.position.set(0, 0, 0.48);
+    this.emitter.position.set(0, 0.02, 0.36);
     this.accentStrip = new THREE.Mesh(
-      new THREE.BoxGeometry(0.92, 0.06, 0.08),
-      new THREE.MeshLambertMaterial({
+      new THREE.BoxGeometry(0.58, 0.05, 0.06),
+      new THREE.MeshStandardMaterial({
         color: d.accentColor,
         emissive: d.accentColor,
-        emissiveIntensity: 1.2,
+        emissiveIntensity: 2.4,
+        metalness: 0.1,
+        roughness: 0.3,
         flatShading: true,
       }),
     );
-    this.accentStrip.position.set(0, 0.22, 0.46);
-    this.group.add(bodyMesh, this.emitter, this.accentStrip);
+    this.accentStrip.position.set(0, 0.16, 0.34);
+    const eyeLight = new THREE.PointLight(d.accentColor, 1.8, 14);
+    eyeLight.position.set(0, 0.05, 0.42);
+    this.group.add(bodyMesh, wingL, wingR, this.emitter, this.accentStrip, eyeLight);
     this.group.position.copy(this.spawnPos);
     scene.add(this.group);
 
@@ -193,7 +206,7 @@ export class Drone implements HitListener {
   onProjectileHit(hit: ProjectileHit): void {
     if (this.brain.state === DroneState.DEAD) return;
     this.flashTimer = 0.08;
-    (this.mesh.material as THREE.MeshLambertMaterial).emissive.setHex(0xffffff);
+    (this.mesh.material as THREE.MeshStandardMaterial).emissive.setHex(0xffffff);
     this.velocity.addScaledVector(
       hit.direction,
       d.hitKnockback / d.mass,
@@ -205,6 +218,7 @@ export class Drone implements HitListener {
     dt: number,
     player: Player,
     hasAttackToken: boolean,
+    allowFire: boolean,
     peers: ReadonlyArray<Drone>,
     onFire: (origin: THREE.Vector3, dir: THREE.Vector3) => void,
   ): void {
@@ -231,6 +245,7 @@ export class Drone implements HitListener {
       hasAttackToken,
       peers,
       this.aggroEnabled,
+      allowFire,
     );
 
     if (fire.shouldFire) {
@@ -253,14 +268,14 @@ export class Drone implements HitListener {
 
   updateVisual(dt: number): void {
     const charge = this.brain.getChargeProgress();
-    const em = this.emitter.material as THREE.MeshLambertMaterial;
+    const em = this.emitter.material as THREE.MeshStandardMaterial;
     em.emissive.setRGB(0.85 + charge * 0.15, 0.05, 0.08);
     em.emissiveIntensity = 1.6 + charge * 2.4;
 
     if (this.flashTimer > 0) {
       this.flashTimer -= dt;
       if (this.flashTimer <= 0 && !this.deadVisual) {
-        (this.mesh.material as THREE.MeshLambertMaterial).emissive.setHex(0x000000);
+        (this.mesh.material as THREE.MeshStandardMaterial).emissive.setHex(0x000000);
       }
     }
 
