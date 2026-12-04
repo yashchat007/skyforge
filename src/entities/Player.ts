@@ -4,6 +4,7 @@ import { config } from '../config';
 import { Health } from '../combat/Health';
 import type { ProjectileHit } from '../combat/Projectile';
 import type { HitListener } from '../combat/HitRegistry';
+import type { Events } from '../core/Events';
 import type { Physics } from '../physics/Physics';
 
 const pl = config.playerLife;
@@ -71,8 +72,11 @@ export class Player implements HitListener {
   private suitOperational = true;
   private deathFallMode = false;
   private onDeathCallback: (() => void) | null = null;
+  private readonly events: Events | null;
+  private damageTakenTotal = 0;
 
-  constructor(physics: Physics, scene: THREE.Scene) {
+  constructor(physics: Physics, scene: THREE.Scene, events: Events | null = null) {
+    this.events = events;
     const capGeo = new THREE.CapsuleGeometry(
       pCfg.capsuleRadius,
       pCfg.capsuleHalfHeight * 2,
@@ -140,8 +144,17 @@ export class Player implements HitListener {
     this.renderYaw = this.facingYaw;
 
     this.health = new Health(pl.maxHp, () => {
+      this.events?.emit('playerDied', {});
       this.onDeathCallback?.();
     });
+  }
+
+  getDamageTaken(): number {
+    return this.damageTakenTotal;
+  }
+
+  resetMissionStats(): void {
+    this.damageTakenTotal = 0;
   }
 
   setDeathHandler(handler: () => void): void {
@@ -177,7 +190,9 @@ export class Player implements HitListener {
   applyEnemyHit(damage: number, direction: THREE.Vector3): void {
     this.timeSinceDamage = 0;
     this.hitVignetteTimer = pl.vignetteDuration;
+    const hpBefore = this.health.hp;
     this.health.takeDamage(damage);
+    this.damageTakenTotal += Math.min(damage, hpBefore);
     const knock = direction.clone().normalize().multiplyScalar(pl.hitKnockback);
     this.velocity.add(knock);
     this.impactShake = Math.max(this.impactShake, pl.hitShake);
@@ -195,6 +210,7 @@ export class Player implements HitListener {
     this.deathFallMode = false;
     this.suitOperational = true;
     this.health.reset();
+    this.damageTakenTotal = 0;
     this.timeSinceDamage = pl.damageRegenDelay + 1;
     this.velocity.set(0, 0, 0);
     this.targetAltitude = pCfg.startPosition.y;

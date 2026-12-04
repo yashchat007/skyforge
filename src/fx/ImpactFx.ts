@@ -62,6 +62,15 @@ export class ImpactFx {
     }
   }
 
+  clearAll(): void {
+    this.free.length = 0;
+    for (const burst of this.pool) {
+      burst.timeLeft = 0;
+      burst.mesh.visible = false;
+      this.free.push(burst);
+    }
+  }
+
   dispose(): void {
     for (const burst of this.pool) {
       this.scene.remove(burst.mesh);

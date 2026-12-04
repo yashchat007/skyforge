@@ -62,6 +62,14 @@ export class Physics {
     return body;
   }
 
+  getBodyCount(): number {
+    return this.world.bodies.len();
+  }
+
+  getColliderCount(): number {
+    return this.world.colliders.len();
+  }
+
   dispose(): void {
     this.world.free();
   }

@@ -10,6 +10,7 @@ const lc = config.playerLife;
 export class PlayerLifecycle {
   private dead = false;
   private respawnTimer = 0;
+  private autoRespawn = true;
   private readonly player: Player;
   private readonly drones: DroneManager;
   private onSuitDown: (visible: boolean) => void;
@@ -24,6 +25,10 @@ export class PlayerLifecycle {
     this.onSuitDown = onSuitDown;
   }
 
+  setAutoRespawn(enabled: boolean): void {
+    this.autoRespawn = enabled;
+  }
+
   isDead(): boolean {
     return this.dead;
   }
@@ -31,18 +36,28 @@ export class PlayerLifecycle {
   markDead(): void {
     if (this.dead) return;
     this.dead = true;
-    this.respawnTimer = lc.respawnDelay;
+    this.respawnTimer = this.autoRespawn ? lc.respawnDelay : 0;
     this.player.enterDeathFall();
-    this.onSuitDown(true);
+    if (this.autoRespawn) {
+      this.onSuitDown(true);
+    }
   }
 
   fixedUpdate(dt: number): void {
     if (!this.dead) return;
     this.player.fixedUpdateDeathFall(dt);
+    if (!this.autoRespawn) return;
     this.respawnTimer -= dt;
     if (this.respawnTimer <= 0) {
       this.respawn();
     }
+  }
+
+  resetAfterMissionRestart(): void {
+    this.dead = false;
+    this.respawnTimer = 0;
+    this.onSuitDown(false);
+    this.player.respawnAtStart();
   }
 
   private respawn(): void {

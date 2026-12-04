@@ -182,6 +182,16 @@ export class ProjectilePool {
     this.hitCounter = 0;
   }
 
+  clearAllActive(): void {
+    for (const proj of this.projectiles) {
+      if (proj.active) {
+        this.release(proj);
+      }
+    }
+    this.hitCounter = 0;
+    this.lastHitValid = false;
+  }
+
   spawnPlayer(
     origin: THREE.Vector3,
     direction: THREE.Vector3,

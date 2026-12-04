@@ -7,10 +7,13 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "verify": "tsx scripts/verify-input-timing.ts && tsx scripts/verify-flight-physics.ts && tsx scripts/verify-repulsor.ts && tsx scripts/verify-drones.ts && tsx scripts/verify-mission.ts"
   },
   "devDependencies": {
     "@types/three": "^0.181.0",
+    "jsdom": "^26.1.0",
+    "tsx": "^4.20.5",
     "typescript": "^5.9.3",
     "vite": "^7.2.4"
   },

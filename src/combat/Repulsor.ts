@@ -128,6 +128,24 @@ export class Repulsor {
       );
   }
 
+  /** Headless / verification: fire toward a world point (repulsor projectile + shot count). */
+  scriptedHitToward(target: THREE.Vector3): boolean {
+    this.player.getMuzzleWorldPosition(this.muzzle);
+    this.shotDir.copy(target).sub(this.muzzle);
+    if (this.shotDir.lengthSq() < r.aimEpsilonSq) return false;
+    this.shotDir.normalize();
+    const spawned = this.projectiles.spawnPlayer(
+      this.muzzle,
+      this.shotDir,
+      r.projectile.speed,
+      this.player.collider,
+      this.player.body,
+    );
+    if (!spawned) return false;
+    this.shotsFired += 1;
+    return true;
+  }
+
   getCooldownLeft(): number {
     return this.cooldownLeft;
   }

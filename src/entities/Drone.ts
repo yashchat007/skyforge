@@ -7,6 +7,7 @@ import type { HitListener } from '../combat/HitRegistry';
 import type { ProjectileHit } from '../combat/Projectile';
 import { DroneBrain, DroneState } from '../ai/DroneBrain';
 import { ChunkDebris, spawnChunkBurst } from '../fx/ChunkDebris';
+import type { Events } from '../core/Events';
 import type { Physics } from '../physics/Physics';
 import type { Player } from './Player';
 
@@ -41,6 +42,8 @@ export class Drone implements HitListener {
   private readonly physics: Physics;
   private readonly factionMap: ColliderFactionMap;
   private readonly registry: import('../combat/HitRegistry').HitRegistry;
+  private readonly events: Events | null;
+  private killEventEmitted = false;
 
   constructor(
     physics: Physics,
@@ -49,10 +52,12 @@ export class Drone implements HitListener {
     factionMap: ColliderFactionMap,
     spawn: { x: number; y: number; z: number },
     index: number,
+    events: Events | null = null,
   ) {
     this.physics = physics;
     this.registry = registry;
     this.factionMap = factionMap;
+    this.events = events;
     this.spawnPos = new THREE.Vector3(spawn.x, spawn.y, spawn.z);
 
     const bodyMesh = new THREE.Mesh(
@@ -137,6 +142,15 @@ export class Drone implements HitListener {
   /** Headless / verification: hold spawn pose while AI still runs. */
   lockAtSpawnForTest(lock: boolean): void {
     this.lockAtSpawnForTestFlag = lock;
+  }
+
+  /** Headless / verification: move drone and lock pose to this point. */
+  setTestWorldPosition(x: number, y: number, z: number): void {
+    this.spawnPos.set(x, y, z);
+    this.physicsPosition.set(x, y, z);
+    this.body.setTranslation({ x, y, z }, true);
+    this.group.position.set(x, y, z);
+    this.syncHitbox();
   }
 
   private lockAtSpawnForTestFlag = false;
@@ -233,6 +247,7 @@ export class Drone implements HitListener {
   }
 
   resetToSpawn(index: number): void {
+    this.killEventEmitted = false;
     this.despawning = false;
     this.deadVisual = false;
     this.fallTimer = 0;
@@ -251,6 +266,10 @@ export class Drone implements HitListener {
   }
 
   private onHealthDeath(): void {
+    if (!this.killEventEmitted) {
+      this.killEventEmitted = true;
+      this.events?.emit('droneKilled', { target: 'drone' });
+    }
     this.brain.setDead();
     this.deadVisual = true;
     this.thrustEnabled = false;
@@ -359,8 +378,12 @@ export class Drone implements HitListener {
     if (!this.despawning) {
       this.registry.unregister(this.hitCollider);
       this.factionMap.unregister(this.hitCollider);
-    this.factionMap.unregister(this.collider);
+      this.factionMap.unregister(this.collider);
       this.physics.world.removeRigidBody(this.body);
+      if (this.hitBody) {
+        this.physics.world.removeRigidBody(this.hitBody);
+      }
+      this.group.removeFromParent();
     }
     this.mesh.geometry.dispose();
     (this.mesh.material as THREE.Material).dispose();

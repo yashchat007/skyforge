@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { config } from '../config';
+import type { Events } from '../core/Events';
 import type { ColliderFactionMap } from '../combat/ColliderFaction';
 import type { HitRegistry } from '../combat/HitRegistry';
 import type { ProjectilePool } from '../combat/Projectile';
@@ -18,6 +19,7 @@ export class DroneManager {
   private readonly physics: Physics;
   private readonly registry: HitRegistry;
   private readonly factions: ColliderFactionMap;
+  private readonly events: Events | null;
 
   constructor(
     scene: THREE.Scene,
@@ -25,19 +27,25 @@ export class DroneManager {
     registry: HitRegistry,
     factions: ColliderFactionMap,
     projectiles: ProjectilePool,
+    events: Events | null = null,
+    initialSpawnCount?: number,
   ) {
     this.scene = scene;
     this.physics = physics;
     this.registry = registry;
     this.factions = factions;
     this.projectiles = projectiles;
-    this.spawnAll();
+    this.events = events;
+    const count = initialSpawnCount ?? d.count;
+    if (count > 0) {
+      this.spawnAll(count);
+    }
   }
 
-  private spawnAll(): void {
+  private spawnAll(count: number): void {
     this.drones.length = 0;
     this.attackTokens.clear();
-    for (let i = 0; i < d.count; i++) {
+    for (let i = 0; i < count; i++) {
       const spawn = d.spawns[i % d.spawns.length]!;
       const drone = new Drone(
         this.physics,
@@ -46,6 +54,30 @@ export class DroneManager {
         this.factions,
         spawn,
         i,
+        this.events,
+      );
+      this.drones.push(drone);
+    }
+  }
+
+  spawnForMission(
+    count: number,
+    spawnOverrides?: ReadonlyArray<{ x: number; y: number; z: number }>,
+  ): void {
+    this.clearAll();
+    if (count <= 0) return;
+    this.attackTokens.clear();
+    for (let i = 0; i < count; i++) {
+      const spawn =
+        spawnOverrides?.[i] ?? d.spawns[i % d.spawns.length]!;
+      const drone = new Drone(
+        this.physics,
+        this.scene,
+        this.registry,
+        this.factions,
+        spawn,
+        i,
+        this.events,
       );
       this.drones.push(drone);
     }
@@ -81,6 +113,10 @@ export class DroneManager {
     return this.drones.filter((d) => d.isAlive()).length;
   }
 
+  getSpawnedCount(): number {
+    return this.drones.length;
+  }
+
   getStateCounts(): Record<string, number> {
     const counts: Record<string, number> = {
       PATROL: 0,
@@ -100,21 +136,21 @@ export class DroneManager {
 
   readonly dronesList = (): readonly Drone[] => this.drones;
 
-  resetAfterPlayerRespawn(): void {
+  clearAll(): void {
     for (let i = this.drones.length - 1; i >= 0; i--) {
       this.drones[i]!.dispose();
     }
     this.drones.length = 0;
     this.attackTokens.clear();
-    this.spawnAll();
+  }
+
+  resetAfterPlayerRespawn(): void {
+    this.clearAll();
+    this.spawnAll(d.count);
   }
 
   dispose(): void {
-    for (const drone of this.drones) {
-      drone.dispose();
-    }
-    this.drones.length = 0;
-    this.attackTokens.clear();
+    this.clearAll();
   }
 
   private reconcileAttackTokens(alive: Drone[]): void {

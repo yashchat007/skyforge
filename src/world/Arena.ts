@@ -103,6 +103,27 @@ export class Arena {
     scene.add(this.group);
   }
 
+  resetCrates(): void {
+    for (let i = 0; i < this.crates.length; i++) {
+      const cfg = a.crates[i]!;
+      const crate = this.crates[i]!;
+      crate.body.setTranslation({ x: cfg.x, y: cfg.hy, z: cfg.z }, true);
+      crate.body.setRotation({ w: 1, x: 0, y: 0, z: 0 }, true);
+      crate.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      crate.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      crate.mesh.position.set(cfg.x, cfg.hy, cfg.z);
+      crate.mesh.quaternion.set(0, 0, 0, 1);
+    }
+  }
+
+  countSceneObjects(): number {
+    let n = 0;
+    this.group.traverse(() => {
+      n += 1;
+    });
+    return n;
+  }
+
   syncDynamicMeshes(): void {
     for (const crate of this.crates) {
       const t = crate.body.translation();

@@ -12,6 +12,7 @@ export class Input implements FireInput {
   readonly mouseDelta = { x: 0, y: 0 };
   pointerLocked = false;
   private fireDown = false;
+  private allowPointerLockRequest = true;
 
   private readonly canvas: HTMLCanvasElement;
 
@@ -52,11 +53,28 @@ export class Input implements FireInput {
     }
   };
 
+  setAllowPointerLockRequest(allowed: boolean): void {
+    this.allowPointerLockRequest = allowed;
+  }
+
   private readonly onCanvasClick = (): void => {
+    if (!this.allowPointerLockRequest) return;
     if (document.pointerLockElement !== this.canvas) {
       void this.canvas.requestPointerLock();
     }
   };
+
+  requestPointerLock(): void {
+    if (document.pointerLockElement !== this.canvas) {
+      void this.canvas.requestPointerLock();
+    }
+  }
+
+  exitPointerLock(): void {
+    if (document.pointerLockElement === this.canvas) {
+      document.exitPointerLock();
+    }
+  }
 
   private readonly onMouseMove = (e: MouseEvent): void => {
     if (document.pointerLockElement !== this.canvas) return;

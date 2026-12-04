@@ -7,6 +7,7 @@ import { DroneManager } from '../entities/DroneManager';
 import { Physics } from '../physics/Physics';
 import { Arena } from '../world/Arena';
 import { Input } from './Input';
+import { Events } from './Events';
 import { HitRegistry } from '../combat/HitRegistry';
 import { ColliderFactionMap } from '../combat/ColliderFaction';
 import { ProjectilePool } from '../combat/Projectile';
@@ -14,8 +15,14 @@ import { Repulsor } from '../combat/Repulsor';
 import { ImpactFx } from '../fx/ImpactFx';
 import { Crosshair } from '../ui/Crosshair';
 import { HealthBar } from '../ui/HealthBar';
-import { SuitDownOverlay } from '../ui/SuitDownOverlay';
 import { PlayerLifecycle } from '../game/PlayerLifecycle';
+import { getDefaultMission } from '../missions/missions';
+import { MissionRunner, MissionPhase } from '../missions/MissionRunner';
+import { missionDroneSpawnCount } from '../missions/missionUtils';
+import { BriefingOverlay } from '../ui/BriefingOverlay';
+import { ObjectiveTracker } from '../ui/ObjectiveTracker';
+import { PauseOverlay } from '../ui/PauseOverlay';
+import { MissionEndOverlay } from '../ui/MissionEndOverlay';
 
 const fixedDt = 1 / config.physics.fixedHz;
 const maxFrameDt = config.physics.maxFrameDt;
@@ -23,31 +30,43 @@ const maxFrameDt = config.physics.maxFrameDt;
 export class Game {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
-  private readonly physics: Physics;
+  readonly physics: Physics;
   private readonly input: Input;
-  private readonly player: Player;
+  readonly player: Player;
   private readonly camera: FollowCamera;
   private readonly hud: DebugHud;
-  private readonly arena: Arena;
+  readonly arena: Arena;
   private readonly registry: HitRegistry;
   private readonly factions: ColliderFactionMap;
   private readonly impactFx: ImpactFx;
-  private readonly projectiles: ProjectilePool;
-  private readonly repulsor: Repulsor;
-  private readonly drones: DroneManager;
+  readonly projectiles: ProjectilePool;
+  readonly repulsor: Repulsor;
+  readonly drones: DroneManager;
   private readonly crosshair: Crosshair;
   private readonly healthBar: HealthBar;
-  private readonly suitDown: SuitDownOverlay;
-  private readonly lifecycle: PlayerLifecycle;
+  readonly lifecycle: PlayerLifecycle;
+  private readonly events: Events;
+  readonly mission: MissionRunner;
+  private readonly briefing: BriefingOverlay;
+  private readonly objective: ObjectiveTracker;
+  private readonly pauseOverlay: PauseOverlay;
+  private readonly endOverlay: MissionEndOverlay;
   private accumulator = 0;
   private lastTime = 0;
   private running = false;
   private rafId = 0;
+  private lastObjectiveCurrent = -1;
+  private endOverlayShown = false;
+  private readonly hintEl: HTMLElement | null;
 
   private readonly canvas: HTMLCanvasElement;
 
+  /** Headless / verification: fixed steps executed on the last updateSim call. */
+  lastFixedSteps = 0;
+
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
+    this.hintEl = document.querySelector('#hint');
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       antialias: config.renderer.antialias,
@@ -62,11 +81,13 @@ export class Game {
 
     this.scene = new THREE.Scene();
     this.physics = new Physics();
+    this.events = new Events();
     this.registry = new HitRegistry();
     this.factions = new ColliderFactionMap();
     this.input = new Input(this.canvas);
+    this.input.setAllowPointerLockRequest(false);
     this.arena = new Arena(this.scene, this.physics);
-    this.player = new Player(this.physics, this.scene);
+    this.player = new Player(this.physics, this.scene, this.events);
     this.factions.register(this.player.collider, 'player');
     this.registry.register(this.player.collider, this.player);
 
@@ -84,6 +105,8 @@ export class Game {
       this.registry,
       this.factions,
       this.projectiles,
+      this.events,
+      0,
     );
     this.camera = new FollowCamera(
       this.canvas.clientWidth / Math.max(1, this.canvas.clientHeight),
@@ -94,21 +117,101 @@ export class Game {
       this.physics,
       this.projectiles,
     );
-    this.suitDown = new SuitDownOverlay();
-    this.healthBar = new HealthBar();
-    this.lifecycle = new PlayerLifecycle(
-      this.player,
-      this.drones,
-      (visible) => this.suitDown.setVisible(visible),
-    );
+    this.lifecycle = new PlayerLifecycle(this.player, this.drones, () => {});
+    this.lifecycle.setAutoRespawn(false);
     this.player.setDeathHandler(() => this.lifecycle.markDead());
 
-    this.hud = new DebugHud(this.repulsor, this.drones);
+    this.mission = new MissionRunner(getDefaultMission(), this.events, {
+      getShotsFired: () => this.repulsor.getShotsFired(),
+      getHits: () => this.projectiles.getHitCount(),
+      getDamageTaken: () => this.player.getDamageTaken(),
+    });
 
+    this.briefing = new BriefingOverlay();
+    this.briefing.setMission(
+      this.mission.getMission().title,
+      this.mission.getMission().briefing,
+    );
+    this.briefing.setOnStart(() => this.startMissionActive());
+    this.briefing.setVisible(true);
+
+    this.objective = new ObjectiveTracker();
+    this.pauseOverlay = new PauseOverlay();
+    this.pauseOverlay.setOnResume(() => this.resumeFromPause());
+    this.endOverlay = new MissionEndOverlay();
+    this.endOverlay.setOnRestart(() => this.restartMission());
+
+    document.addEventListener('pointerlockchange', this.onPointerLockChange);
+
+    this.hud = new DebugHud(this.repulsor, this.drones);
     this.crosshair = new Crosshair();
+    this.healthBar = new HealthBar();
 
     window.addEventListener('resize', this.onResize);
     this.onResize();
+  }
+
+  private readonly onPointerLockChange = (): void => {
+    const locked = document.pointerLockElement === this.canvas;
+    if (
+      !locked &&
+      this.mission.phase === MissionPhase.ACTIVE
+    ) {
+      this.mission.pauseFromPointerUnlock();
+      this.accumulator = 0;
+      this.pauseOverlay.setVisible(true);
+      this.input.pointerLocked = false;
+    } else if (
+      locked &&
+      this.mission.phase === MissionPhase.PAUSED
+    ) {
+      this.resumeFromPause();
+    }
+  };
+
+  private startMissionActive(): void {
+    this.mission.beginFromBriefing();
+    const count = missionDroneSpawnCount(this.mission.getMission());
+    this.drones.spawnForMission(count);
+    this.briefing.setVisible(false);
+    this.objective.setVisible(true);
+    this.input.setAllowPointerLockRequest(true);
+    this.input.requestPointerLock();
+    if (this.hintEl) {
+      this.hintEl.style.display = 'none';
+    }
+    this.lastObjectiveCurrent = -1;
+    this.endOverlayShown = false;
+  }
+
+  private resumeFromPause(): void {
+    if (this.mission.phase !== MissionPhase.PAUSED) return;
+    this.accumulator = 0;
+    this.mission.resumeFromPause();
+    this.pauseOverlay.setVisible(false);
+    this.input.requestPointerLock();
+  }
+
+  restartMission(): void {
+    if (document.pointerLockElement === this.canvas) {
+      this.input.exitPointerLock();
+    }
+    this.endOverlay.setVisible(false);
+    this.pauseOverlay.setVisible(false);
+    this.endOverlayShown = false;
+    this.accumulator = 0;
+    this.mission.resetToBriefing();
+    this.lifecycle.resetAfterMissionRestart();
+    this.drones.clearAll();
+    this.projectiles.clearAllActive();
+    this.impactFx.clearAll();
+    this.repulsor.resetStats();
+    this.player.resetMissionStats();
+    this.arena.resetCrates();
+    this.objective.setVisible(false);
+    this.briefing.setVisible(true);
+    this.input.setAllowPointerLockRequest(false);
+    this.lastObjectiveCurrent = -1;
   }
 
   private readonly onResize = (): void => {
@@ -117,6 +220,79 @@ export class Game {
     this.renderer.setSize(w, h, false);
     this.camera.setAspect(w / Math.max(1, h));
   };
+
+  /** Advance simulation by frame delta (seconds). Used by game loop and headless tests. */
+  updateSim(frameDt: number): number {
+    const clamped = Math.min(frameDt, maxFrameDt);
+    let steps = 0;
+  if (!this.mission.shouldRunSim()) {
+      this.lastFixedSteps = 0;
+      if (this.lifecycle.isDead()) {
+        this.lifecycle.fixedUpdate(fixedDt);
+      }
+      return 0;
+    }
+
+    const scale = this.mission.timeScale;
+    this.accumulator += clamped * scale;
+    const maxSteps = config.physics.maxStepsPerFrame;
+    while (this.accumulator >= fixedDt && steps < maxSteps) {
+      this.player.savePrevPhysicsState();
+      if (this.lifecycle.isDead()) {
+        this.lifecycle.fixedUpdate(fixedDt);
+      } else {
+        this.player.fixedUpdate(fixedDt, this.input, this.camera.getYaw());
+        this.repulsor.fixedUpdate(fixedDt, this.input);
+      }
+      this.drones.fixedUpdate(fixedDt, this.player);
+      this.projectiles.fixedUpdate(fixedDt);
+      this.mission.fixedUpdate(fixedDt);
+      this.physics.step(fixedDt);
+      this.arena.syncDynamicMeshes();
+      this.accumulator -= fixedDt;
+      steps += 1;
+    }
+    if (steps >= maxSteps) {
+      this.accumulator = 0;
+    }
+    this.lastFixedSteps = steps;
+    return steps;
+  }
+
+  updateMissionUi(frameDt: number): void {
+    const prog = this.mission.getDestroyProgress();
+    if (
+      this.mission.phase === MissionPhase.ACTIVE ||
+      this.mission.phase === MissionPhase.COMPLETING
+    ) {
+      this.objective.setVisible(true);
+      this.objective.update(prog.current, prog.total, frameDt);
+      if (prog.current !== this.lastObjectiveCurrent) {
+        this.lastObjectiveCurrent = prog.current;
+        if (prog.current > 0) {
+          this.objective.pulse();
+        }
+      }
+    }
+
+    if (
+      !this.endOverlayShown &&
+      (this.mission.phase === MissionPhase.COMPLETE ||
+        this.mission.phase === MissionPhase.FAILED)
+    ) {
+      this.endOverlayShown = true;
+      this.objective.setVisible(false);
+      this.input.exitPointerLock();
+      const stats = this.mission.getStats();
+      this.endOverlay.show({
+        success: this.mission.phase === MissionPhase.COMPLETE,
+        elapsedSec: stats.elapsedSec,
+        shotsFired: stats.shotsFired,
+        accuracyPercent: this.mission.accuracyPercent(),
+        damageTaken: stats.damageTaken,
+      });
+    }
+  }
 
   start(): void {
     this.running = true;
@@ -129,39 +305,26 @@ export class Game {
       if (frameDt > maxFrameDt) frameDt = maxFrameDt;
 
       this.camera.updateFromInput(this.input);
-      this.crosshair.setVisible(this.input.pointerLocked);
+      this.crosshair.setVisible(
+        this.input.pointerLocked && this.mission.shouldRunSim(),
+      );
 
-      this.accumulator += frameDt;
-      let steps = 0;
-      const maxSteps = config.physics.maxStepsPerFrame;
-      while (this.accumulator >= fixedDt && steps < maxSteps) {
-        this.player.savePrevPhysicsState();
-        if (this.lifecycle.isDead()) {
-          this.lifecycle.fixedUpdate(fixedDt);
-        } else {
-          this.player.fixedUpdate(fixedDt, this.input, this.camera.getYaw());
-          this.repulsor.fixedUpdate(fixedDt, this.input);
-        }
-        this.drones.fixedUpdate(fixedDt, this.player);
-        this.projectiles.fixedUpdate(fixedDt);
-        this.physics.step(fixedDt);
-        this.arena.syncDynamicMeshes();
-        this.accumulator -= fixedDt;
-        steps += 1;
-      }
-      if (steps >= maxSteps) {
-        this.accumulator = 0;
-      }
+      const steps = this.updateSim(frameDt);
+      const alpha = this.mission.shouldRunSim()
+        ? this.accumulator / fixedDt
+        : 0;
 
-      const alpha = this.accumulator / fixedDt;
       this.player.updateVisualDynamics(frameDt);
-      this.player.interpolateRender(alpha);
+      if (this.mission.shouldRunSim() || !this.lifecycle.isDead()) {
+        this.player.interpolateRender(alpha);
+      }
       this.drones.updateVisual(frameDt);
       this.impactFx.update(frameDt);
       this.camera.update(frameDt, this.player);
       this.hud.update(frameDt, this.player);
       this.healthBar.update(this.player.getHp(), this.player.getMaxHp());
       this.healthBar.setVignette(this.player.getHitVignette());
+      this.updateMissionUi(frameDt);
 
       this.renderer.render(this.scene, this.camera.camera);
       this.input.endFrame(steps);
@@ -172,15 +335,35 @@ export class Game {
   stop(): void {
     this.running = false;
     cancelAnimationFrame(this.rafId);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     window.removeEventListener('resize', this.onResize);
     this.input.dispose();
     this.crosshair.dispose();
     this.healthBar.dispose();
-    this.suitDown.dispose();
+    this.briefing.dispose();
+    this.objective.dispose();
+    this.pauseOverlay.dispose();
+    this.endOverlay.dispose();
+    this.mission.dispose();
     this.drones.dispose();
     this.projectiles.dispose();
     this.impactFx.dispose();
     this.physics.dispose();
     this.renderer.dispose();
+  }
+
+  /** Headless / verification baseline counts. */
+  getWorldBaseline(): {
+    bodies: number;
+    colliders: number;
+    sceneObjects: number;
+    eventListeners: number;
+  } {
+    return {
+      bodies: this.physics.getBodyCount(),
+      colliders: this.physics.getColliderCount(),
+      sceneObjects: this.arena.countSceneObjects(),
+      eventListeners: this.events.listenerCount(),
+    };
   }
 }
