@@ -2,6 +2,7 @@
  * Headless mission flow verification. Run: npx tsx scripts/verify-mission.ts
  */
 import { execSync } from 'node:child_process';
+import { JSDOM } from 'jsdom';
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { config } from '../src/config';
@@ -25,6 +26,8 @@ import type { MissionDef } from '../src/missions/types';
 import { Arena } from '../src/world/Arena';
 import { Physics } from '../src/physics/Physics';
 import type { FireInput } from '../src/core/Input';
+import { DroneMarkers } from '../src/ui/DroneMarkers';
+import { ObjectiveTracker } from '../src/ui/ObjectiveTracker';
 
 const fixedDt = 1 / config.physics.fixedHz;
 const maxFrameDt = config.physics.maxFrameDt;
@@ -140,6 +143,7 @@ function startMissionActive(
     missionDroneSpawnCount(h.mission.getMission()),
     spawnOverrides,
   );
+  h.drones.activateMissionDrones();
 }
 
 function restartHarness(h: Harness): void {
@@ -349,6 +353,63 @@ async function testSpawnCountFromMission(): Promise<boolean> {
   return ok;
 }
 
+function countDronesInFrustum(h: Harness): number {
+  const cam = h.camera.camera;
+  let n = 0;
+  const v = new THREE.Vector3();
+  for (const dr of h.drones.dronesList()) {
+    if (!dr.isAlive()) continue;
+    v.copy(dr.physicsPosition);
+    v.y += 0.4;
+    v.project(cam);
+    if (v.z > -1 && v.z < 1 && Math.abs(v.x) <= 1 && Math.abs(v.y) <= 1) {
+      n += 1;
+    }
+  }
+  return n;
+}
+
+function ensureDom(): void {
+  if (typeof document === 'undefined') {
+    const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>');
+    globalThis.document = dom.window.document;
+  }
+}
+
+async function testStartFrustumAndObjective(): Promise<boolean> {
+  ensureDom();
+  const h = await createHarness(getDefaultMission());
+  const objective = new ObjectiveTracker();
+  objective.setVisible(true);
+  objective.update(0, 5, 0);
+  startMissionActive(h);
+  h.camera.setTestView(config.player.spawnYaw, config.camera.initialPitch);
+  h.camera.update(1 / 60, h.player);
+  const inView = countDronesInFrustum(h);
+  const text = objective.getObjectiveText();
+  objective.dispose();
+  h.physics.dispose();
+  return inView >= 2 && text.includes('Destroy drones');
+}
+
+async function testDroneMarkersMatchAlive(): Promise<boolean> {
+  ensureDom();
+  const h = await createHarness(getDefaultMission());
+  startMissionActive(h);
+  const markers = new DroneMarkers();
+  h.camera.update(1 / 60, h.player);
+  markers.update(
+    h.drones.dronesList(),
+    h.camera,
+    1280,
+    720,
+  );
+  const ok = markers.getMarkerCount() === h.drones.getAliveCount();
+  markers.dispose();
+  h.physics.dispose();
+  return ok;
+}
+
 function runScript(path: string): boolean {
   try {
     execSync(`npx tsx ${path}`, { stdio: 'pipe', cwd: process.cwd() });
@@ -404,6 +465,18 @@ async function main(): Promise<void> {
   results.push({
     name: '8d verify-drones still passes',
     pass: runScript('scripts/verify-drones.ts'),
+  });
+  results.push({
+    name: '9 >=2 drones in frustum + objective before shots',
+    pass: await testStartFrustumAndObjective(),
+  });
+  results.push({
+    name: '10 HUD markers == living drones',
+    pass: await testDroneMarkersMatchAlive(),
+  });
+  results.push({
+    name: '8e verify-perf passes',
+    pass: runScript('scripts/verify-perf.ts'),
   });
 
   console.log('\nMission verification\n--------------------');

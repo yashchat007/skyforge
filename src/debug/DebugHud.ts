@@ -9,6 +9,7 @@ export class DebugHud {
   private readonly el: HTMLElement;
   private frameCount = 0;
   private fpsAccum = 0;
+  private textAccum = 0;
   private displayFps = 0;
 
   private readonly repulsor: Repulsor;
@@ -32,6 +33,10 @@ export class DebugHud {
       this.frameCount = 0;
       this.fpsAccum = 0;
     }
+
+    this.textAccum += dt;
+    if (this.textAccum < hudCfg.textRefreshInterval) return;
+    this.textAccum = 0;
 
     const state = player.getState();
     const cooldown = player.getDodgeCooldown();

@@ -124,10 +124,7 @@ function stepWorld(
     h.drones.fixedUpdate(fixedDt, h.player);
     for (const dr of extraDrones) {
       if (!dr.shouldSimulate()) continue;
-      const peers = extraDrones
-        .filter((other) => other.shouldSimulate())
-        .filter((other) => other !== dr)
-        .map((other) => other.physicsPosition);
+      const peers = extraDrones.filter((other) => other.shouldSimulate());
       dr.fixedUpdate(fixedDt, h.player, true, peers, () => {});
     }
     h.projectiles.fixedUpdate(fixedDt);
@@ -170,12 +167,12 @@ async function testFsmTransitions(): Promise<boolean> {
   let sawPatrol = false;
   let sawChase = false;
   let sawAttack = false;
-  h.player.setTestState(80, 14, 0, 0, 0, 0, 14);
+  h.player.setTestState(55, 14, 0, 0, 0, 0, 14);
   for (let i = 0; i < 60; i++) {
     stepWorld(h, 1);
     if (drone.getState() === DroneState.PATROL) sawPatrol = true;
   }
-  h.player.setTestState(38, 14, 0, 0, 0, 0, 14);
+  h.player.setTestState(25, 14, 0, 0, 0, 0, 14);
   for (let i = 0; i < 90; i++) {
     stepWorld(h, 1);
     if (drone.getState() === DroneState.CHASE) sawChase = true;
@@ -410,6 +407,48 @@ async function testFriendlyFire(): Promise<boolean> {
   return playerSafe && droneHpAfterEnemyShot === 3;
 }
 
+async function testDroneMaxSpeed(): Promise<boolean> {
+  const h = await createHarness();
+  h.drones.activateMissionDrones();
+  h.player.setTestState(0, 12, 40, 0, 0, 0, 12);
+  let max = 0;
+  for (let i = 0; i < Math.ceil(20 / fixedDt); i++) {
+    stepWorld(h, 1);
+    for (const dr of h.drones.dronesList()) {
+      max = Math.max(max, dr.velocity.length());
+    }
+  }
+  h.physics.dispose();
+  return max <= 15;
+}
+
+async function testIdlePlayerSurvival(): Promise<boolean> {
+  const h = await createHarness();
+  h.drones.activateMissionDrones();
+  const hp0 = h.player.getHp();
+  h.player.setTestState(0, 18, -72, 0, 0, 0, 18);
+  for (let i = 0; i < Math.ceil(20 / fixedDt); i++) {
+    stepWorld(h, 1);
+  }
+  const ok = h.player.getHp() >= hp0;
+  h.physics.dispose();
+  return ok;
+}
+
+async function testStagedAggroNotAllAttack(): Promise<boolean> {
+  const h = await createHarness();
+  h.drones.activateMissionDrones();
+  h.player.setTestState(0, 12, 86, 0, 0, 0, 12);
+  let maxAttack = 0;
+  for (let i = 0; i < Math.ceil(3 / fixedDt); i++) {
+    stepWorld(h, 1);
+    const counts = h.drones.getStateCounts();
+    maxAttack = Math.max(maxAttack, counts.ATTACK ?? 0);
+  }
+  h.physics.dispose();
+  return maxAttack < h.drones.getSpawnedCount();
+}
+
 async function testRepulsorStillPasses(): Promise<boolean> {
   try {
     execSync('npx tsx scripts/verify-repulsor.ts', { stdio: 'pipe', cwd: process.cwd() });
@@ -485,6 +524,18 @@ async function main(): Promise<void> {
   results.push({
     name: '10b verify-flight still passes',
     pass: await testFlightStillPasses(),
+  });
+  results.push({
+    name: '11 drone max speed <= 15 m/s (20s)',
+    pass: await testDroneMaxSpeed(),
+  });
+  results.push({
+    name: '12 idle player survives >= 20s',
+    pass: await testIdlePlayerSurvival(),
+  });
+  results.push({
+    name: '13 not all drones ATTACK in first 3s',
+    pass: await testStagedAggroNotAllAttack(),
   });
 
   console.log('\nDrone verification\n------------------');

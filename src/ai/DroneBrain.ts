@@ -41,6 +41,21 @@ export class DroneBrain {
 
   private readonly physics: Physics;
   private readonly selfColliderHandles: Set<number>;
+  private readonly steeringScratch = {
+    horizontal: new THREE.Vector3(),
+    lift: 0,
+    hoverAltitude: 0,
+  };
+  private readonly fireScratch = {
+    shouldFire: false,
+    aimOrigin: new THREE.Vector3(),
+    aimDirection: new THREE.Vector3(),
+  };
+  private readonly zeroSteer = {
+    horizontal: new THREE.Vector3(),
+    lift: 0,
+    hoverAltitude: 0,
+  };
 
   constructor(
     physics: Physics,
@@ -67,13 +82,17 @@ export class DroneBrain {
     selfPos: THREE.Vector3,
     player: Player,
     hasAttackToken: boolean,
-    peers: THREE.Vector3[],
+    peers: ReadonlyArray<{ physicsPosition: THREE.Vector3 }>,
+    aggroEnabled = true,
   ): { steering: DroneSteering; fire: DroneFireRequest } {
     this.position.copy(selfPos);
     if (this.state === DroneState.DEAD) {
+      this.zeroSteer.horizontal.set(0, 0, 0);
+      this.zeroSteer.hoverAltitude = selfPos.y;
+      this.fireScratch.shouldFire = false;
       return {
-        steering: { horizontal: new THREE.Vector3(), lift: 0, hoverAltitude: selfPos.y },
-        fire: { shouldFire: false, aimOrigin: new THREE.Vector3(), aimDirection: new THREE.Vector3() },
+        steering: this.zeroSteer,
+        fire: this.fireScratch,
       };
     }
 
@@ -83,9 +102,10 @@ export class DroneBrain {
 
     const playerPos = player.renderPosition;
     const dist = selfPos.distanceTo(playerPos);
-    const los = this.hasLineOfSight(selfPos, playerPos, player.collider);
-    const inDetect = dist <= d.detectionRadius;
-    const inAttack = dist <= d.attackRange && los;
+    const los =
+      aggroEnabled && this.hasLineOfSight(selfPos, playerPos, player.collider);
+    const inDetect = aggroEnabled && dist <= d.detectionRadius;
+    const inAttack = inDetect && dist <= d.attackRange && los;
 
     switch (this.state) {
       case DroneState.PATROL:
@@ -129,18 +149,9 @@ export class DroneBrain {
         break;
     }
 
-    const steering = this.computeSteering(
-      dt,
-      selfPos,
-      playerPos,
-      peers,
-    );
+    const steering = this.computeSteering(dt, selfPos, playerPos, peers);
 
-    let fire: DroneFireRequest = {
-      shouldFire: false,
-      aimOrigin: new THREE.Vector3(),
-      aimDirection: new THREE.Vector3(),
-    };
+    this.fireScratch.shouldFire = false;
 
     if (
       this.state === DroneState.ATTACK &&
@@ -154,7 +165,10 @@ export class DroneBrain {
       }
       this.chargeTimer += dt;
       if (this.chargeTimer >= d.chargeDuration) {
-        fire = this.buildShot(selfPos, player);
+        const shot = this.buildShot(selfPos, player);
+        this.fireScratch.shouldFire = shot.shouldFire;
+        this.fireScratch.aimOrigin.copy(shot.aimOrigin);
+        this.fireScratch.aimDirection.copy(shot.aimDirection);
         this.charging = false;
         this.chargeTimer = 0;
         this.fireCooldown =
@@ -166,7 +180,7 @@ export class DroneBrain {
       this.chargeTimer = 0;
     }
 
-    return { steering, fire };
+    return { steering, fire: this.fireScratch };
   }
 
   setDead(): void {
@@ -189,9 +203,9 @@ export class DroneBrain {
     dt: number,
     selfPos: THREE.Vector3,
     playerPos: THREE.Vector3,
-    peers: THREE.Vector3[],
+    peers: ReadonlyArray<{ physicsPosition: THREE.Vector3 }>,
   ): DroneSteering {
-    const horizontal = new THREE.Vector3();
+    const horizontal = this.steeringScratch.horizontal.set(0, 0, 0);
     let hoverAltitude = selfPos.y;
 
     if (this.state === DroneState.PATROL) {
@@ -229,8 +243,9 @@ export class DroneBrain {
     }
 
     for (const peer of peers) {
-      if (peer.distanceToSquared(selfPos) < 0.01) continue;
-      const away = new THREE.Vector3().subVectors(selfPos, peer);
+      const peerPos = peer.physicsPosition;
+      if (peerPos.distanceToSquared(selfPos) < 0.01) continue;
+      const away = new THREE.Vector3().subVectors(selfPos, peerPos);
       away.y = 0;
       const dist = away.length();
       if (dist < d.separationRadius && dist > 0.001) {
@@ -239,49 +254,69 @@ export class DroneBrain {
       }
     }
 
-    horizontal.add(this.obstacleAvoidance(selfPos, horizontal));
+    const avoid = this.obstacleAvoidance(selfPos, horizontal);
+    horizontal.add(avoid);
+    if (avoid.lengthSq() > 1.2e6) {
+      hoverAltitude = Math.max(hoverAltitude, selfPos.y + 4.5);
+    }
 
-    return { horizontal, lift: d.liftThrust, hoverAltitude };
+    this.steeringScratch.lift = d.liftThrust;
+    this.steeringScratch.hoverAltitude = hoverAltitude;
+    return this.steeringScratch;
   }
+
+  private readonly probeDirs = [
+    new THREE.Vector3(1, 0, 0),
+    new THREE.Vector3(-1, 0, 0),
+    new THREE.Vector3(0, 0, 1),
+    new THREE.Vector3(0, 0, -1),
+  ];
+  private readonly wishProbe = new THREE.Vector3();
 
   private obstacleAvoidance(
     pos: THREE.Vector3,
     wish: THREE.Vector3,
   ): THREE.Vector3 {
     const out = new THREE.Vector3();
-    const bases = wish.lengthSq() > 0.01
-      ? [wish.clone().normalize()]
-      : [
-          new THREE.Vector3(1, 0, 0),
-          new THREE.Vector3(-1, 0, 0),
-          new THREE.Vector3(0, 0, 1),
-          new THREE.Vector3(0, 0, -1),
-        ];
-    for (const dir of bases) {
-      const ray = new RAPIER.Ray(
-        { x: pos.x, y: pos.y, z: pos.z },
-        { x: dir.x, y: dir.y * 0.25, z: dir.z },
-      );
-      const hit = this.physics.world.castRay(
-        ray,
-        d.avoidanceProbeDistance,
-        true,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        this.rayFilter,
-      );
-      if (hit) {
-        const t = hit.timeOfImpact;
-        const weight = 1 - t / d.avoidanceProbeDistance;
-        out.addScaledVector(
-          new THREE.Vector3(-dir.x, 0, -dir.z),
-          d.avoidanceForce * weight,
-        );
-      }
+    for (const dir of this.probeDirs) {
+      this.castAvoidanceRay(pos, dir, out);
+    }
+    if (wish.lengthSq() > 0.01) {
+      this.wishProbe.copy(wish).normalize();
+      this.castAvoidanceRay(pos, this.wishProbe, out);
     }
     return out;
+  }
+
+  private readonly avoidPushScratch = new THREE.Vector3();
+
+  private castAvoidanceRay(
+    pos: THREE.Vector3,
+    dir: THREE.Vector3,
+    out: THREE.Vector3,
+  ): void {
+    const ray = new RAPIER.Ray(
+      { x: pos.x, y: pos.y, z: pos.z },
+      { x: dir.x, y: dir.y * 0.25, z: dir.z },
+    );
+    const hit = this.physics.world.castRay(
+      ray,
+      d.avoidanceProbeDistance,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      this.rayFilter,
+    );
+    if (hit) {
+      const t = hit.timeOfImpact;
+      const weight = 1 - t / d.avoidanceProbeDistance;
+      out.addScaledVector(
+        this.avoidPushScratch.set(-dir.x, 0, -dir.z),
+        d.avoidanceForce * weight,
+      );
+    }
   }
 
   private hasLineOfSight(

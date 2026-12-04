@@ -9,7 +9,7 @@ export class BriefingOverlay {
   constructor() {
     const root = document.createElement('div');
     root.id = 'mission-briefing';
-    Object.assign(root.style, { ...missionPanelStyle, cursor: 'pointer' });
+    Object.assign(root.style, { ...missionPanelStyle, cursor: 'default' });
     const card = document.createElement('div');
     Object.assign(card.style, missionCardStyle);
     const titleEl = document.createElement('h1');
@@ -34,17 +34,26 @@ export class BriefingOverlay {
       opacity: '0.65',
       marginBottom: '20px',
     });
-    const cta = document.createElement('div');
-    cta.textContent = 'Click to start';
+    const cta = document.createElement('button');
+    cta.type = 'button';
+    cta.textContent = 'Begin';
     Object.assign(cta.style, {
       fontSize: '14px',
       fontWeight: '600',
-      color: '#7ec8ff',
+      color: '#0a1420',
+      background: '#7ec8ff',
+      border: 'none',
+      borderRadius: '4px',
+      padding: '10px 22px',
       letterSpacing: '0.06em',
+      cursor: 'pointer',
+    });
+    cta.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onStart?.();
     });
     card.append(titleEl, briefingEl, controls, cta);
     root.appendChild(card);
-    root.addEventListener('click', () => this.onStart?.());
     document.body.appendChild(root);
     this.root = root;
     this.titleEl = titleEl;

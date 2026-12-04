@@ -39,6 +39,34 @@ export class Arena {
       a.floorColor,
     );
 
+    const pad = a.launchPad;
+    const padGeo = new THREE.BoxGeometry(
+      pad.halfWidth * 2,
+      0.12,
+      pad.halfDepth * 2,
+    );
+    const padMat = new THREE.MeshLambertMaterial({
+      color: pad.fill,
+      flatShading: true,
+    });
+    const padMesh = new THREE.Mesh(padGeo, padMat);
+    padMesh.position.set(pad.x, 0.06, pad.z);
+    this.group.add(padMesh);
+    const edgeGeo = new THREE.BoxGeometry(
+      pad.halfWidth * 2 + 0.2,
+      0.08,
+      pad.halfDepth * 2 + 0.2,
+    );
+    const edgeMat = new THREE.MeshLambertMaterial({
+      color: pad.emissiveEdge,
+      emissive: pad.emissiveEdge,
+      emissiveIntensity: 0.85,
+      flatShading: true,
+    });
+    const edgeMesh = new THREE.Mesh(edgeGeo, edgeMat);
+    edgeMesh.position.set(pad.x, 0.1, pad.z);
+    this.group.add(edgeMesh);
+
     this.addStaticBox(
       physics,
       { x: half + a.wallThickness, y: wh * 0.5, z: a.wallThickness * 0.5 },

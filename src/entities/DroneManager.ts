@@ -14,12 +14,16 @@ const d = config.drone;
 export class DroneManager {
   private readonly drones: Drone[] = [];
   private readonly attackTokens = new Set<Drone>();
+  private readonly aliveScratch: Drone[] = [];
+  private readonly hitHandleScratch: number[] = [];
   private readonly projectiles: ProjectilePool;
   private readonly scene: THREE.Scene;
   private readonly physics: Physics;
   private readonly registry: HitRegistry;
   private readonly factions: ColliderFactionMap;
   private readonly events: Events | null;
+  private simActive = false;
+  private missionElapsed = 0;
 
   constructor(
     scene: THREE.Scene,
@@ -58,6 +62,7 @@ export class DroneManager {
       );
       this.drones.push(drone);
     }
+    this.simActive = true;
   }
 
   spawnForMission(
@@ -67,6 +72,8 @@ export class DroneManager {
     this.clearAll();
     if (count <= 0) return;
     this.attackTokens.clear();
+    this.missionElapsed = 0;
+    this.simActive = false;
     for (let i = 0; i < count; i++) {
       const spawn =
         spawnOverrides?.[i] ?? d.spawns[i % d.spawns.length]!;
@@ -79,19 +86,56 @@ export class DroneManager {
         i,
         this.events,
       );
+      drone.setAggroEnabled(i < d.firstWaveCount);
       this.drones.push(drone);
     }
   }
 
+  activateMissionDrones(): void {
+    this.simActive = true;
+    this.missionElapsed = 0;
+  }
+
+  isSimActive(): boolean {
+    return this.simActive;
+  }
+
+  getMissionElapsed(): number {
+    return this.missionElapsed;
+  }
+
   fixedUpdate(dt: number, player: Player): void {
-    const alive = this.drones.filter((dr) => dr.isAlive());
-    const peerPositions = alive.map((dr) => dr.physicsPosition);
+    if (!this.simActive) return;
 
-    this.reconcileAttackTokens(alive);
+    this.missionElapsed += dt;
+    this.aliveScratch.length = 0;
+    for (const dr of this.drones) {
+      if (dr.isAlive()) this.aliveScratch.push(dr);
+    }
 
-    for (const drone of alive) {
+    const wave2 =
+      this.missionElapsed >= d.secondWaveDelaySec ||
+      this.countFirstWaveAlive() <= 1;
+    for (const dr of this.drones) {
+      if (!dr.isAlive()) continue;
+      const waveMember =
+        dr.droneIndex < d.firstWaveCount ? true : wave2;
+      dr.setAggroEnabled(waveMember);
+    }
+
+    this.hitHandleScratch.length = 0;
+    for (const dr of this.aliveScratch) {
+      this.hitHandleScratch.push(dr.hitCollider.handle);
+    }
+    for (const drone of this.aliveScratch) {
+      drone.setMovementExclusions(this.hitHandleScratch);
+    }
+
+    this.reconcileAttackTokens(this.aliveScratch);
+
+    for (const drone of this.aliveScratch) {
       const hasToken = this.attackTokens.has(drone);
-      drone.fixedUpdate(dt, player, hasToken, peerPositions, (origin, dir) => {
+      drone.fixedUpdate(dt, player, hasToken, this.aliveScratch, (origin, dir) => {
         this.projectiles.spawnEnemy(
           origin,
           dir,
@@ -103,6 +147,14 @@ export class DroneManager {
     }
   }
 
+  private countFirstWaveAlive(): number {
+    let n = 0;
+    for (const dr of this.drones) {
+      if (dr.isAlive() && dr.droneIndex < d.firstWaveCount) n += 1;
+    }
+    return n;
+  }
+
   updateVisual(dt: number): void {
     for (const drone of this.drones) {
       drone.updateVisual(dt);
@@ -110,7 +162,11 @@ export class DroneManager {
   }
 
   getAliveCount(): number {
-    return this.drones.filter((d) => d.isAlive()).length;
+    let n = 0;
+    for (const dr of this.drones) {
+      if (dr.isAlive()) n += 1;
+    }
+    return n;
   }
 
   getSpawnedCount(): number {
@@ -131,7 +187,11 @@ export class DroneManager {
   }
 
   getChargingCount(): number {
-    return this.drones.filter((dr) => dr.isAlive() && dr.isCharging()).length;
+    let n = 0;
+    for (const dr of this.drones) {
+      if (dr.isAlive() && dr.isCharging()) n += 1;
+    }
+    return n;
   }
 
   readonly dronesList = (): readonly Drone[] => this.drones;
@@ -142,6 +202,8 @@ export class DroneManager {
     }
     this.drones.length = 0;
     this.attackTokens.clear();
+    this.simActive = false;
+    this.missionElapsed = 0;
   }
 
   resetAfterPlayerRespawn(): void {

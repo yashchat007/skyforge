@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "verify": "tsx scripts/verify-input-timing.ts && tsx scripts/verify-flight-physics.ts && tsx scripts/verify-repulsor.ts && tsx scripts/verify-drones.ts && tsx scripts/verify-mission.ts"
+    "verify": "tsx scripts/verify-input-timing.ts && tsx scripts/verify-perf.ts && tsx scripts/verify-flight-physics.ts && tsx scripts/verify-repulsor.ts && tsx scripts/verify-drones.ts && tsx scripts/verify-mission.ts"
   },
   "devDependencies": {
     "@types/three": "^0.181.0",

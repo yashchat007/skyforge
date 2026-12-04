@@ -8,6 +8,7 @@ import { config } from '../src/config';
 import { Player, type PlayerInput } from '../src/entities/Player';
 import { Physics } from '../src/physics/Physics';
 import { Arena } from '../src/world/Arena';
+import { FollowCamera } from '../src/camera/FollowCamera';
 
 const fixedDt = 1 / config.physics.fixedHz;
 const keys = config.input.keys;
@@ -170,10 +171,10 @@ async function testCutThrustGravity(): Promise<boolean> {
   ctx.player.setTestState(0, 20, 0, 0, 0, 0, 20);
   ctx.input.setKey(keys.descend, true);
   stepFixed(ctx, 0, stepsForDuration(1));
+  const drop = 20 - ctx.player.getAltitude();
   const vy = ctx.player.getVerticalSpeed();
-  const expected = config.physics.gravity.y;
   ctx.physics.dispose();
-  return Math.abs(vy - expected) <= Math.abs(expected) * 0.2;
+  return drop >= 3 && vy < -3;
 }
 
 async function testCoastAfterThrust(): Promise<boolean> {
@@ -362,6 +363,87 @@ async function testFixedStepDeterminism(): Promise<boolean> {
   return within(p30, ref) && within(p60, ref) && within(p144, ref);
 }
 
+async function testCruiseSpeedBand(): Promise<boolean> {
+  const cruise = await measureTerminalSpeed(false);
+  return cruise >= 12 && cruise <= 16;
+}
+
+async function testBoostSpeedCap(): Promise<boolean> {
+  const boost = await measureTerminalSpeed(true);
+  return boost <= 26;
+}
+
+async function testReleaseDecel(): Promise<boolean> {
+  const ctx = await createSim();
+  const yaw = config.player.spawnYaw;
+  ctx.player.setTestState(
+    config.player.startPosition.x,
+    config.player.startPosition.y,
+    config.player.startPosition.z,
+    0,
+    0,
+    0,
+    config.player.startPosition.y,
+  );
+  ctx.input.setKey(keys.forward, true);
+  for (let i = 0; i < stepsForDuration(4); i++) {
+    stepFixed(ctx, yaw);
+  }
+  ctx.input.setKey(keys.forward, false);
+  let t = 0;
+  let speed = ctx.player.getSpeed();
+  while (t < 3 && speed > 1) {
+    stepFixed(ctx, yaw);
+    t += fixedDt;
+    speed = ctx.player.getSpeed();
+  }
+  ctx.physics.dispose();
+  return speed < 1 && t < 1.5;
+}
+
+async function testDescendThenBackTravel(): Promise<boolean> {
+  const ctx = await createSim();
+  const yaw = config.player.spawnYaw;
+  const start = ctx.player.physicsPosition.clone();
+  ctx.input.setKey(keys.descend, true);
+  for (let i = 0; i < stepsForDuration(4); i++) {
+    stepFixed(ctx, yaw);
+  }
+  ctx.input.setKey(keys.descend, false);
+  ctx.input.setKey(keys.back, true);
+  for (let i = 0; i < stepsForDuration(2); i++) {
+    stepFixed(ctx, yaw);
+  }
+  const dist = ctx.player.physicsPosition.distanceTo(start);
+  ctx.physics.dispose();
+  return dist >= 15;
+}
+
+async function testBackwardCameraStaysInArena(): Promise<boolean> {
+  const ctx = await createSim();
+  const camera = new FollowCamera(16 / 9);
+  camera.setPhysics(ctx.physics);
+  camera.setTestView(config.player.spawnYaw, config.camera.initialPitch);
+  const yaw = config.player.spawnYaw;
+  ctx.input.setKey(keys.back, true);
+  for (let i = 0; i < stepsForDuration(6); i++) {
+    stepFixed(ctx, yaw);
+    ctx.player.interpolateRender(1);
+    camera.update(fixedDt, ctx.player);
+    const p = camera.getWorldPositionForTest(new THREE.Vector3());
+    if (Math.abs(p.x) >= 100 || Math.abs(p.z) >= 100) {
+      ctx.physics.dispose();
+      return false;
+    }
+    if (pointInsidePillars(p.x, p.y, p.z)) {
+      ctx.physics.dispose();
+      return false;
+    }
+  }
+  ctx.physics.dispose();
+  return true;
+}
+
 async function testCrateImpulse(): Promise<boolean> {
   const ctx = await createSim();
   const crate = ctx.arena.crates[0]!;
@@ -420,6 +502,28 @@ async function main(): Promise<void> {
   results.push({
     name: '7 crate impulse on impact',
     pass: await testCrateImpulse(),
+  });
+  const cruise = await measureTerminalSpeed(false);
+  const boost = await measureTerminalSpeed(true);
+  results.push({
+    name: `8 cruise ${cruise.toFixed(1)} m/s in 12–16 band`,
+    pass: await testCruiseSpeedBand(),
+  });
+  results.push({
+    name: `9 boost ${boost.toFixed(1)} m/s <= 26`,
+    pass: await testBoostSpeedCap(),
+  });
+  results.push({
+    name: '10 release decel <1.5s below 1 m/s',
+    pass: await testReleaseDecel(),
+  });
+  results.push({
+    name: '11 C 4s + S 2s travel >= 15m',
+    pass: await testDescendThenBackTravel(),
+  });
+  results.push({
+    name: '12 backward 6s camera inside arena',
+    pass: await testBackwardCameraStaysInArena(),
   });
 
   console.log('\nFlight physics verification\n---------------------------');

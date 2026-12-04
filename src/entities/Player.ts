@@ -63,8 +63,16 @@ export class Player implements HitListener {
   readonly collider: RAPIER.Collider;
   private readonly controller: RAPIER.KinematicCharacterController;
   private readonly collisionScratch = new CharacterCollision();
+  private readonly frictionAppliedHandles = new Set<number>();
+  private readonly integrateDispScratch = new THREE.Vector3();
+  private readonly subDispScratch = new THREE.Vector3();
+  private readonly normalScratch = new THREE.Vector3();
+  private readonly tangentScratch = new THREE.Vector3();
+  private readonly moveInputScratch = { x: 0, z: 0 };
+  private horizontalThrustInput = false;
   private simTime = 0;
   private groundedFlag = false;
+  private fixedStepDt = 1 / 60;
 
   private readonly health: Health;
   private timeSinceDamage = pl.damageRegenDelay + 1;
@@ -108,6 +116,9 @@ export class Player implements HitListener {
     scene.add(this.group);
 
     this.targetAltitude = pCfg.startPosition.y;
+    this.facingYaw = pCfg.spawnYaw;
+    this.renderYaw = pCfg.spawnYaw;
+    this.prevPhysicsYaw = pCfg.spawnYaw;
 
     const bodyDesc = RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(
       pCfg.startPosition.x,
@@ -454,6 +465,16 @@ export class Player implements HitListener {
     if (cutThrust) {
       this.targetAltitude -= f.hover.altitudeTargetRate * dt;
     }
+    this.targetAltitude = THREE.MathUtils.clamp(
+      this.targetAltitude,
+      f.hover.altitudeMin,
+      f.hover.altitudeMax,
+    );
+
+    this.fixedStepDt = dt;
+    this.frictionAppliedHandles.clear();
+    this.horizontalThrustInput = this.getHorizontalWishDir(input, cameraYaw).lengthSq() >
+      phys.movementEpsilonSq;
 
     const thrust = this.computeForces(input, cameraYaw, boosting);
     this.thrustMagnitude = thrust.length();
@@ -582,7 +603,7 @@ export class Player implements HitListener {
     cameraYaw: number,
   ): THREE.Vector3 {
     const move = this.getMoveInput(input, cameraYaw);
-    return new THREE.Vector3(move.x, 0, move.z);
+    return this.normalScratch.set(move.x, 0, move.z);
   }
 
   private getWishDir3(
@@ -609,16 +630,18 @@ export class Player implements HitListener {
 
     const sin = Math.sin(cameraYaw);
     const cos = Math.cos(cameraYaw);
-    const x = fx * cos + fz * sin;
-    const z = -fx * sin + fz * cos;
-    return { x, z };
+    this.moveInputScratch.x = fx * cos + fz * sin;
+    this.moveInputScratch.z = -fx * sin + fz * cos;
+    return this.moveInputScratch;
   }
 
   private integrateMotion(
     dt: number,
     onImpact: (speed: number) => void,
   ): void {
-    let displacement = this.velocity.clone().multiplyScalar(dt);
+    const displacement = this.integrateDispScratch
+      .copy(this.velocity)
+      .multiplyScalar(dt);
     const maxStep = phys.subStepMaxDisplacement;
     const steps = Math.max(1, Math.ceil(displacement.length() / maxStep));
     const subDt = dt / steps;
@@ -627,7 +650,7 @@ export class Player implements HitListener {
       const subDisp =
         i === steps - 1
           ? displacement
-          : this.velocity.clone().multiplyScalar(subDt);
+          : this.subDispScratch.copy(this.velocity).multiplyScalar(subDt);
       if (i < steps - 1) {
         displacement.sub(subDisp);
       }
@@ -658,16 +681,19 @@ export class Player implements HitListener {
 
   private resolveCollisions(onImpact: (speed: number) => void): void {
     const count = this.controller.numComputedCollisions();
+    const frictionScale = Math.min(1, this.fixedStepDt * 60);
     for (let i = 0; i < count; i++) {
       const hit = this.controller.computedCollision(i, this.collisionScratch);
       if (!hit?.collider) continue;
 
-      const normal = new THREE.Vector3(
+      const colliderHandle = hit.collider.handle;
+      const normal = this.normalScratch.set(
         hit.normal1.x,
         hit.normal1.y,
         hit.normal1.z,
       );
-      if (normal.y > 0.55) {
+      const onFloor = normal.y > 0.55;
+      if (onFloor) {
         this.groundedFlag = true;
       }
 
@@ -678,14 +704,20 @@ export class Player implements HitListener {
         const rest = f.collision.restitution;
         this.velocity.addScaledVector(normal, -(1 + rest) * vn);
 
-        const normalSpeed = this.velocity.dot(normal);
-        const tangent = this.velocity
-          .clone()
-          .addScaledVector(normal, -normalSpeed);
-        tangent.multiplyScalar(1 - f.collision.friction);
-        this.velocity.copy(
-          normal.clone().multiplyScalar(normalSpeed).add(tangent),
-        );
+        const skipFloorFriction =
+          onFloor && this.horizontalThrustInput;
+        const alreadyFrictioned =
+          this.frictionAppliedHandles.has(colliderHandle);
+        if (!skipFloorFriction && !alreadyFrictioned) {
+          this.frictionAppliedHandles.add(colliderHandle);
+          const normalSpeed = this.velocity.dot(normal);
+          const friction = 1 - f.collision.friction * frictionScale;
+          const tangent = this.tangentScratch
+            .copy(this.velocity)
+            .addScaledVector(normal, -normalSpeed)
+            .multiplyScalar(friction);
+          this.velocity.copy(normal).multiplyScalar(normalSpeed).add(tangent);
+        }
 
         const otherBody = hit.collider.parent();
         if (otherBody && otherBody.isDynamic()) {

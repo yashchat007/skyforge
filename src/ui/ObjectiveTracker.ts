@@ -29,8 +29,12 @@ export class ObjectiveTracker {
     this.setVisible(false);
   }
 
+  getObjectiveText(): string {
+    return this.text.textContent;
+  }
+
   update(current: number, total: number, dt: number): void {
-    this.text.textContent = `Destroy drones ${current}/${total}`;
+    this.text.textContent = `MISSION 01: Destroy drones ${current}/${total}`;
     if (this.pulseTimer > 0) {
       this.pulseTimer -= dt;
       const s = 1 + 0.06 * Math.sin(this.pulseTimer * 24);
