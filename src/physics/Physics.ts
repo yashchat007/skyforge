@@ -38,6 +38,30 @@ export class Physics {
     return body;
   }
 
+  addDynamicBox(
+    halfExtents: { x: number; y: number; z: number },
+    position: { x: number; y: number; z: number },
+    mass: number,
+    restitution = config.flight.collision.restitution,
+  ): RAPIER.RigidBody {
+    const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
+      .setTranslation(position.x, position.y, position.z)
+      .setLinearDamping(0.12)
+      .setAngularDamping(0.35)
+      .setCanSleep(false);
+    const body = this.world.createRigidBody(bodyDesc);
+    const colliderDesc = RAPIER.ColliderDesc.cuboid(
+      halfExtents.x,
+      halfExtents.y,
+      halfExtents.z,
+    )
+      .setDensity(mass / (8 * halfExtents.x * halfExtents.y * halfExtents.z))
+      .setRestitution(restitution)
+      .setFriction(config.flight.collision.friction);
+    this.world.createCollider(colliderDesc, body);
+    return body;
+  }
+
   dispose(): void {
     this.world.free();
   }

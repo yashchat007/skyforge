@@ -13,6 +13,9 @@ export class FollowCamera {
   private readonly currentPos = new THREE.Vector3();
   private readonly targetLook = new THREE.Vector3();
   private readonly currentLook = new THREE.Vector3();
+  private readonly shakeOffset = new THREE.Vector3();
+  private currentFov = c.fov;
+  private shakePhase = 0;
   private initialized = false;
 
   constructor(aspect: number) {
@@ -39,18 +42,40 @@ export class FollowCamera {
 
   update(dt: number, player: Player): void {
     const playerPos = player.renderPosition;
-    const boosting = player.getState() === 'boost';
+    const boosting = player.getBoostRamp() > 0.08;
     const dist = c.distance + (boosting ? c.boostDistanceExtra : 0);
+
+    const targetFov = c.fov + player.getBoostRamp() * c.boostFovKick;
+    const fovLerp = 1 - Math.exp(-c.boostFovRamp * dt * 60);
+    this.currentFov += (targetFov - this.currentFov) * fovLerp;
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.01) {
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    const shakeAmp = player.getImpactShake();
+    if (shakeAmp > 0.001) {
+      this.shakePhase += dt * 48;
+      this.shakeOffset.set(
+        Math.sin(this.shakePhase * 1.7) * shakeAmp,
+        Math.sin(this.shakePhase * 2.3) * shakeAmp * 0.6,
+        Math.cos(this.shakePhase * 1.9) * shakeAmp,
+      );
+    } else {
+      this.shakeOffset.set(0, 0, 0);
+    }
+
+    const landingDip = player.getLandingCompression() * c.landingDipScale;
 
     const offset = new THREE.Vector3(
       Math.sin(this.yaw) * Math.cos(this.pitch) * dist,
-      Math.sin(this.pitch) * dist + c.height,
+      Math.sin(this.pitch) * dist + c.height - landingDip,
       Math.cos(this.yaw) * Math.cos(this.pitch) * dist,
     );
 
     this.targetLook.set(
       playerPos.x,
-      playerPos.y + c.lookHeight,
+      playerPos.y + c.lookHeight - landingDip * 0.35,
       playerPos.z,
     );
     const desiredPos = new THREE.Vector3().addVectors(playerPos, offset);
@@ -67,7 +92,7 @@ export class FollowCamera {
       this.currentLook.lerp(this.targetLook, lookLerp);
     }
 
-    this.camera.position.copy(this.currentPos);
+    this.camera.position.copy(this.currentPos).add(this.shakeOffset);
     this.camera.lookAt(this.currentLook);
   }
 }

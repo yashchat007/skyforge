@@ -30,11 +30,15 @@ export class DebugHud {
     const cooldown = player.getDodgeCooldown();
     const speed = player.getSpeed();
     const alt = player.getAltitude();
+    const vy = player.getVerticalSpeed();
+    const thrust = player.getThrustPercent();
 
     this.el.textContent = [
       `fps: ${this.displayFps}`,
       `speed: ${speed.toFixed(1)} m/s`,
+      `vertical: ${vy.toFixed(1)} m/s`,
       `altitude: ${alt.toFixed(1)} m`,
+      `thrust: ${thrust.toFixed(0)}%`,
       `state: ${formatState(state)}`,
       `dodge cd: ${cooldown > 0 ? cooldown.toFixed(2) + 's' : 'ready'}`,
     ].join('\n');

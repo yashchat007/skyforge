@@ -1,14 +1,21 @@
 import * as THREE from 'three';
-import RAPIER from '@dimforge/rapier3d-compat';
+import RAPIER, { CharacterCollision } from '@dimforge/rapier3d-compat';
 import { config } from '../config';
-import type { Input } from '../core/Input';
 import type { Physics } from '../physics/Physics';
 
-const p = config.player;
+const pCfg = config.player;
+const f = config.flight;
 const keys = config.input.keys;
 const phys = config.physics;
+const gY = config.physics.gravity.y;
 
 export type PlayerMovementState = 'hover' | 'boost' | 'dodge';
+
+export interface PlayerInput {
+  isDown(code: string): boolean;
+  wasPressed(code: string): boolean;
+  isBoost(): boolean;
+}
 
 export interface PlayerSnapshot {
   position: THREE.Vector3;
@@ -21,67 +28,89 @@ export class Player {
   readonly renderPosition = new THREE.Vector3();
   readonly velocity = new THREE.Vector3();
 
+  private readonly visualBody = new THREE.Group();
   private readonly prevPhysicsPosition = new THREE.Vector3();
   private prevPhysicsYaw = 0;
   private renderYaw = 0;
-  private readonly facingYaw = { current: 0, target: 0 };
-  private dodgeTimeLeft = 0;
+  private facingYaw = 0;
+
+  private targetAltitude: number;
   private dodgeCooldownLeft = 0;
+  private dodgeHudTimer = 0;
+  private boostRamp = 0;
+  private thrustMagnitude = 0;
   private movementState: PlayerMovementState = 'hover';
+  private hoverActive = true;
+
+  private bodyBank = 0;
+  private bodyBankVel = 0;
+  private bodyPitch = 0;
+  private bodyPitchVel = 0;
+  private landingCompression = 0;
+  private landingCompressionVel = 0;
+  private impactShake = 0;
+
+  private readonly prevVelocity = new THREE.Vector3();
+  private readonly accel = new THREE.Vector3();
 
   private readonly body: RAPIER.RigidBody;
   private readonly collider: RAPIER.Collider;
   private readonly controller: RAPIER.KinematicCharacterController;
+  private readonly collisionScratch = new CharacterCollision();
+  private simTime = 0;
+  private groundedFlag = false;
 
-  constructor(
-    physics: Physics,
-    scene: THREE.Scene,
-  ) {
+  constructor(physics: Physics, scene: THREE.Scene) {
     const capGeo = new THREE.CapsuleGeometry(
-      p.capsuleRadius,
-      p.capsuleHalfHeight * 2,
-      p.capsuleRadialSegments,
-      p.capsuleHeightSegments,
+      pCfg.capsuleRadius,
+      pCfg.capsuleHalfHeight * 2,
+      pCfg.capsuleRadialSegments,
+      pCfg.capsuleHeightSegments,
     );
     const capMat = new THREE.MeshLambertMaterial({
-      color: p.meshColor,
+      color: pCfg.meshColor,
       flatShading: true,
     });
     const capsule = new THREE.Mesh(capGeo, capMat);
-    capsule.position.y = p.capsuleHalfHeight + p.capsuleRadius;
-    this.group.add(capsule);
+    capsule.position.y = pCfg.capsuleHalfHeight + pCfg.capsuleRadius;
+    this.visualBody.add(capsule);
 
     const visorGeo = new THREE.BoxGeometry(
-      p.visorSize.x,
-      p.visorSize.y,
-      p.visorSize.z,
+      pCfg.visorSize.x,
+      pCfg.visorSize.y,
+      pCfg.visorSize.z,
     );
     const visorMat = new THREE.MeshLambertMaterial({
-      color: p.visorColor,
+      color: pCfg.visorColor,
       flatShading: true,
     });
     const visor = new THREE.Mesh(visorGeo, visorMat);
-    visor.position.set(0, p.visorOffsetY, p.visorOffsetZ);
-    this.group.add(visor);
+    visor.position.set(0, pCfg.visorOffsetY, pCfg.visorOffsetZ);
+    this.visualBody.add(visor);
 
+    this.group.add(this.visualBody);
     scene.add(this.group);
 
+    this.targetAltitude = pCfg.startPosition.y;
+
     const bodyDesc = RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(
-      p.startPosition.x,
-      p.startPosition.y,
-      p.startPosition.z,
+      pCfg.startPosition.x,
+      pCfg.startPosition.y,
+      pCfg.startPosition.z,
     );
     this.body = physics.world.createRigidBody(bodyDesc);
 
     const colliderDesc = RAPIER.ColliderDesc.capsule(
-      p.capsuleHalfHeight,
-      p.capsuleRadius,
-    ).setTranslation(0, p.capsuleHalfHeight + p.capsuleRadius, 0);
+      pCfg.capsuleHalfHeight,
+      pCfg.capsuleRadius,
+    ).setTranslation(0, pCfg.capsuleHalfHeight + pCfg.capsuleRadius, 0);
     this.collider = physics.world.createCollider(colliderDesc, this.body);
 
     this.controller = physics.world.createCharacterController(
       phys.characterOffset,
     );
+    this.controller.setApplyImpulsesToDynamicBodies(true);
+    this.controller.setCharacterMass(f.mass);
     this.controller.setMaxSlopeClimbAngle(
       (phys.characterMaxSlopeDeg * Math.PI) / 180,
     );
@@ -95,11 +124,12 @@ export class Player {
     this.syncFromBody();
     this.prevPhysicsPosition.copy(this.physicsPosition);
     this.renderPosition.copy(this.physicsPosition);
-    this.prevPhysicsYaw = this.facingYaw.current;
-    this.renderYaw = this.facingYaw.current;
+    this.prevPhysicsYaw = this.facingYaw;
+    this.renderYaw = this.facingYaw;
   }
 
   getState(): PlayerMovementState {
+    if (this.dodgeHudTimer > 0) return 'dodge';
     return this.movementState;
   }
 
@@ -111,24 +141,51 @@ export class Player {
     return this.velocity.length();
   }
 
+  getVerticalSpeed(): number {
+    return this.velocity.y;
+  }
+
+  getThrustPercent(): number {
+    return Math.min(
+      100,
+      (this.thrustMagnitude / f.thrust.maxTotal) * 100,
+    );
+  }
+
   getAltitude(): number {
     return this.physicsPosition.y;
   }
 
+  getTargetAltitude(): number {
+    return this.targetAltitude;
+  }
+
   getYaw(): number {
-    return this.facingYaw.current;
+    return this.facingYaw;
+  }
+
+  getImpactShake(): number {
+    return this.impactShake;
+  }
+
+  getLandingCompression(): number {
+    return this.landingCompression;
+  }
+
+  getBoostRamp(): number {
+    return this.boostRamp;
   }
 
   snapshot(): PlayerSnapshot {
     return {
       position: this.physicsPosition.clone(),
-      yaw: this.facingYaw.current,
+      yaw: this.facingYaw,
     };
   }
 
   savePrevPhysicsState(): void {
     this.prevPhysicsPosition.copy(this.physicsPosition);
-    this.prevPhysicsYaw = this.facingYaw.current;
+    this.prevPhysicsYaw = this.facingYaw;
   }
 
   interpolateRender(alpha: number): void {
@@ -137,106 +194,269 @@ export class Player {
       this.physicsPosition,
       alpha,
     );
-    this.renderYaw = lerpAngle(
-      this.prevPhysicsYaw,
-      this.facingYaw.current,
-      alpha,
-    );
+    this.renderYaw = lerpAngle(this.prevPhysicsYaw, this.facingYaw, alpha);
     this.group.position.copy(this.renderPosition);
     this.group.rotation.y = this.renderYaw;
+    this.visualBody.rotation.x = this.bodyPitch;
+    this.visualBody.rotation.z = this.bodyBank;
+    this.visualBody.position.y = -this.landingCompression;
   }
 
-  fixedUpdate(dt: number, input: Input, cameraYaw: number): void {
+  updateVisualDynamics(dt: number): void {
+    this.impactShake = Math.max(
+      0,
+      this.impactShake - config.camera.impactShakeDecay * dt,
+    );
+
+    const latAccel =
+      this.accel.x * Math.cos(this.facingYaw) -
+      this.accel.z * Math.sin(this.facingYaw);
+    const fwdAccel =
+      this.accel.x * Math.sin(this.facingYaw) +
+      this.accel.z * Math.cos(this.facingYaw);
+
+    const targetBank = THREE.MathUtils.clamp(
+      -latAccel * f.visual.bankPerLateralAccel,
+      -f.visual.maxBankRad,
+      f.visual.maxBankRad,
+    );
+    const targetPitch = THREE.MathUtils.clamp(
+      -fwdAccel * f.visual.pitchPerForwardAccel,
+      -f.visual.maxPitchRad,
+      f.visual.maxPitchRad,
+    );
+
+    const bodyStep = springStep(
+      this.bodyBank,
+      this.bodyBankVel,
+      targetBank,
+      f.visual.bodySpringStiffness,
+      1,
+      dt,
+    );
+    this.bodyBank = bodyStep.value;
+    this.bodyBankVel = bodyStep.velocity;
+
+    const pitchStep = springStep(
+      this.bodyPitch,
+      this.bodyPitchVel,
+      targetPitch,
+      f.visual.bodySpringStiffness,
+      1,
+      dt,
+    );
+    this.bodyPitch = pitchStep.value;
+    this.bodyPitchVel = pitchStep.velocity;
+
+    const landTarget = this.hoverActive && this.isGrounded()
+      ? Math.min(
+          f.landing.compressionMax,
+          Math.max(0, -this.velocity.y) * 0.02,
+        )
+      : 0;
+    const landStep = springStep(
+      this.landingCompression,
+      this.landingCompressionVel,
+      landTarget,
+      f.landing.springStiffness,
+      f.landing.springDampingRatio,
+      dt,
+    );
+    this.landingCompression = landStep.value;
+    this.landingCompressionVel = landStep.velocity;
+  }
+
+  fixedUpdate(dt: number, input: PlayerInput, cameraYaw: number): void {
+    this.simTime += dt;
+    this.groundedFlag = false;
+    this.prevVelocity.copy(this.velocity);
+
     if (this.dodgeCooldownLeft > 0) {
       this.dodgeCooldownLeft = Math.max(0, this.dodgeCooldownLeft - dt);
     }
+    if (this.dodgeHudTimer > 0) {
+      this.dodgeHudTimer = Math.max(0, this.dodgeHudTimer - dt);
+    }
 
-    const boosting = input.isBoost() && this.dodgeTimeLeft <= 0;
+    const boosting = input.isBoost();
+    if (boosting) {
+      this.boostRamp = Math.min(
+        1,
+        this.boostRamp + dt / f.horizontal.boostRampTime,
+      );
+    } else {
+      this.boostRamp = Math.max(0, this.boostRamp - dt / f.horizontal.boostRampTime);
+    }
+    if (
+      input.wasPressed(keys.boost) ||
+      input.wasPressed(keys.boostAlt)
+    ) {
+      const kickDir = this.getHorizontalWishDir(input, cameraYaw);
+      if (kickDir.lengthSq() > phys.movementEpsilonSq) {
+        kickDir.normalize();
+        this.velocity.addScaledVector(kickDir, f.horizontal.boostImpulseKick);
+      } else {
+        const fwd = new THREE.Vector3(
+          Math.sin(cameraYaw),
+          0,
+          Math.cos(cameraYaw),
+        );
+        this.velocity.addScaledVector(fwd, f.horizontal.boostImpulseKick);
+      }
+    }
+
     if (
       input.wasPressed(keys.dodge) &&
-      this.dodgeCooldownLeft <= 0 &&
-      this.dodgeTimeLeft <= 0
+      this.dodgeCooldownLeft <= 0
     ) {
-      this.startDodge(input, cameraYaw);
+      this.applyDodgeImpulse(input, cameraYaw);
+      this.dodgeCooldownLeft = f.dodge.cooldown;
+      this.dodgeHudTimer = 0.18;
     }
 
-    if (this.dodgeTimeLeft > 0) {
-      this.dodgeTimeLeft = Math.max(0, this.dodgeTimeLeft - dt);
-      this.movementState = 'dodge';
-      this.integrateMotion(dt);
-      return;
+    const cutThrust = input.isDown(keys.descend);
+    this.hoverActive = !cutThrust;
+
+    if (input.isDown(keys.ascend)) {
+      this.targetAltitude += f.hover.altitudeTargetRate * dt;
+    }
+    if (cutThrust) {
+      this.targetAltitude -= f.hover.altitudeTargetRate * dt;
     }
 
-    this.movementState = boosting ? 'boost' : 'hover';
-    this.applyFlightControls(dt, input, cameraYaw, boosting);
-    this.integrateMotion(dt);
-    this.updateFacing(dt);
+    const thrust = this.computeForces(input, cameraYaw, boosting);
+    this.thrustMagnitude = thrust.length();
+    this.movementState = boosting || this.boostRamp > 0.05 ? 'boost' : 'hover';
+
+    const acceleration = thrust.clone().divideScalar(f.mass);
+    acceleration.y += gY;
+    this.accel.copy(acceleration);
+
+    this.velocity.addScaledVector(acceleration, dt);
+    this.updateHeading(dt);
+
+    let maxImpact = 0;
+    this.integrateMotion(dt, (impact) => {
+      maxImpact = Math.max(maxImpact, impact);
+    });
+    if (maxImpact > f.collision.impactShakeSpeed) {
+      this.impactShake = Math.max(
+        this.impactShake,
+        maxImpact * config.camera.impactShakeGain,
+      );
+    }
+
+    this.syncFromBody();
+    this.clampToArenaBounds();
   }
 
-  private startDodge(input: Input, cameraYaw: number): void {
-    this.dodgeTimeLeft = p.dodgeDuration;
-    this.dodgeCooldownLeft = p.dodgeCooldown;
-    const move = this.getMoveInput(input, cameraYaw);
-    const vertical =
-      (input.isDown(keys.ascend) ? 1 : 0) -
-      (input.isDown(keys.descend) ? 1 : 0);
-    const dir = new THREE.Vector3(move.x, vertical * p.dodgeVerticalMix, move.z);
-    if (dir.lengthSq() < phys.movementEpsilonSq) {
-      dir.set(Math.sin(cameraYaw), 0, Math.cos(cameraYaw));
+  /** Test helper: teleport and reset velocity. */
+  setTestState(
+    x: number,
+    y: number,
+    z: number,
+    vx = 0,
+    vy = 0,
+    vz = 0,
+    targetAltitude?: number,
+  ): void {
+    this.velocity.set(vx, vy, vz);
+    this.targetAltitude = targetAltitude ?? y;
+    this.body.setTranslation({ x, y, z }, true);
+    this.syncFromBody();
+    this.prevPhysicsPosition.copy(this.physicsPosition);
+  }
+
+  private applyDodgeImpulse(input: PlayerInput, cameraYaw: number): void {
+    const wish = this.getWishDir3(input, cameraYaw);
+  if (wish.lengthSq() < phys.movementEpsilonSq) {
+      wish.set(Math.sin(cameraYaw), 0, Math.cos(cameraYaw));
     } else {
-      dir.normalize();
+      wish.normalize();
     }
-    this.velocity.copy(dir.multiplyScalar(p.dodgeSpeed));
-    this.facingYaw.target = Math.atan2(dir.x, dir.z);
+    this.velocity.addScaledVector(wish, f.dodge.impulse);
   }
 
-  private applyFlightControls(
-    dt: number,
-    input: Input,
+  private computeForces(
+    input: PlayerInput,
     cameraYaw: number,
     boosting: boolean,
-  ): void {
+  ): THREE.Vector3 {
+    const force = new THREE.Vector3();
+    const bob =
+      f.hover.bobAmplitude *
+      Math.sin(this.simTime * f.hover.bobFrequency * Math.PI * 2);
+
+    if (this.hoverActive) {
+      const altErr = this.targetAltitude + bob - this.physicsPosition.y;
+      const hoverF =
+        f.hover.pdKp * altErr - f.hover.pdKd * this.velocity.y;
+      force.y += f.mass * -gY + hoverF;
+    }
+
+    if (input.isDown(keys.ascend)) {
+      force.y += f.vertical.liftThrust;
+    }
+
+    const wish = this.getHorizontalWishDir(input, cameraYaw);
+    const hasInput = wish.lengthSq() > phys.movementEpsilonSq;
+    let boostMult = 1;
+    if (boosting || this.boostRamp > 0) {
+      boostMult =
+        1 +
+        (f.horizontal.boostThrustMultiplier - 1) * Math.max(this.boostRamp, boosting ? 1 : 0);
+    }
+    if (hasInput) {
+      wish.normalize();
+      force.addScaledVector(wish, f.horizontal.thrust * boostMult);
+    } else {
+      const hvel = new THREE.Vector3(this.velocity.x, 0, this.velocity.z);
+      force.addScaledVector(hvel, -f.stabilizer.horizontalAccel);
+    }
+
+    const speed = this.velocity.length();
+    if (speed > phys.movementEpsilonSq) {
+      force.addScaledVector(this.velocity, -f.drag.linear);
+      force.addScaledVector(
+        this.velocity,
+        -f.drag.quadratic * speed,
+      );
+    }
+
+    return force;
+  }
+
+  private updateHeading(dt: number): void {
+    const hSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+    let targetYaw = this.facingYaw;
+    if (hSpeed > f.visual.headingMinSpeed) {
+      targetYaw = Math.atan2(this.velocity.x, this.velocity.z);
+    }
+    const t = 1 - Math.exp(-f.visual.headingSmoothing * dt);
+    this.facingYaw = lerpAngle(this.facingYaw, targetYaw, t);
+  }
+
+  private getHorizontalWishDir(
+    input: PlayerInput,
+    cameraYaw: number,
+  ): THREE.Vector3 {
     const move = this.getMoveInput(input, cameraYaw);
-    const wishDir = new THREE.Vector3(move.x, 0, move.z);
-    if (wishDir.lengthSq() > 0) {
-      wishDir.normalize();
-      this.facingYaw.target = Math.atan2(wishDir.x, wishDir.z);
-    }
+    return new THREE.Vector3(move.x, 0, move.z);
+  }
 
-    const accel = boosting ? p.boostAccel : p.accel;
-    const maxSpeed = boosting ? p.boostMaxSpeed : p.maxSpeed;
-
-    const wishVel = wishDir.multiplyScalar(maxSpeed);
-    const horizontal = new THREE.Vector3(this.velocity.x, 0, this.velocity.z);
-    const velDiff = new THREE.Vector3().subVectors(wishVel, horizontal);
-    const accelStep = accel * dt;
-    if (velDiff.length() > accelStep) {
-      velDiff.setLength(accelStep);
-    }
-    horizontal.add(velDiff);
-    this.velocity.x = horizontal.x;
-    this.velocity.z = horizontal.z;
-
+  private getWishDir3(
+    input: PlayerInput,
+    cameraYaw: number,
+  ): THREE.Vector3 {
+    const move = this.getMoveInput(input, cameraYaw);
     const vertical =
       (input.isDown(keys.ascend) ? 1 : 0) -
       (input.isDown(keys.descend) ? 1 : 0);
-    if (vertical !== 0) {
-      this.velocity.y += vertical * p.verticalAccel * dt;
-    }
-
-    const dragFactor = Math.max(0, 1 - p.drag * dt);
-    this.velocity.multiplyScalar(dragFactor);
-
-    const hSpeed = Math.hypot(this.velocity.x, this.velocity.z);
-    if (hSpeed > maxSpeed) {
-      const scale = maxSpeed / hSpeed;
-      this.velocity.x *= scale;
-      this.velocity.z *= scale;
-    }
+    return new THREE.Vector3(move.x, vertical * f.dodge.verticalMix, move.z);
   }
 
   private getMoveInput(
-    input: Input,
+    input: PlayerInput,
     cameraYaw: number,
   ): { x: number; z: number } {
     let fx = 0;
@@ -253,22 +473,13 @@ export class Player {
     return { x, z };
   }
 
-  private updateFacing(dt: number): void {
-    const t = 1 - Math.exp(-p.rotateSmoothing * dt);
-    this.facingYaw.current = lerpAngle(
-      this.facingYaw.current,
-      this.facingYaw.target,
-      t,
-    );
-  }
-
-  private integrateMotion(dt: number): void {
+  private integrateMotion(
+    dt: number,
+    onImpact: (speed: number) => void,
+  ): void {
     let displacement = this.velocity.clone().multiplyScalar(dt);
     const maxStep = phys.subStepMaxDisplacement;
-    const steps = Math.max(
-      1,
-      Math.ceil(displacement.length() / maxStep),
-    );
+    const steps = Math.max(1, Math.ceil(displacement.length() / maxStep));
     const subDt = dt / steps;
 
     for (let i = 0; i < steps; i++) {
@@ -279,12 +490,14 @@ export class Player {
       if (i < steps - 1) {
         displacement.sub(subDisp);
       }
-      this.moveWithController(subDisp);
+      this.moveWithController(subDisp, onImpact);
     }
-    this.syncFromBody();
   }
 
-  private moveWithController(displacement: THREE.Vector3): void {
+  private moveWithController(
+    displacement: THREE.Vector3,
+    onImpact: (speed: number) => void,
+  ): void {
     this.controller.computeColliderMovement(
       this.collider,
       { x: displacement.x, y: displacement.y, z: displacement.z },
@@ -299,27 +512,117 @@ export class Player {
     this.body.setNextKinematicTranslation(next);
     this.body.setTranslation(next, true);
 
-    const slide = corrected;
-    if (displacement.lengthSq() > phys.displacementEpsilonSq) {
-      const applied = new THREE.Vector3(slide.x, slide.y, slide.z);
-      const requested = displacement.clone();
-      if (applied.length() < requested.length() * phys.collisionStopRatio) {
-        const normal = requested.clone().normalize();
-        const velAlong = this.velocity.dot(normal);
-        if (velAlong > 0) {
-          this.velocity.addScaledVector(normal, -velAlong);
+    this.resolveCollisions(onImpact);
+  }
+
+  private resolveCollisions(onImpact: (speed: number) => void): void {
+    const count = this.controller.numComputedCollisions();
+    for (let i = 0; i < count; i++) {
+      const hit = this.controller.computedCollision(i, this.collisionScratch);
+      if (!hit?.collider) continue;
+
+      const normal = new THREE.Vector3(
+        hit.normal1.x,
+        hit.normal1.y,
+        hit.normal1.z,
+      );
+      if (normal.y > 0.55) {
+        this.groundedFlag = true;
+      }
+
+      const vn = this.velocity.dot(normal);
+      if (vn < 0) {
+        const impactSpeed = -vn;
+        onImpact(impactSpeed);
+        const rest = f.collision.restitution;
+        this.velocity.addScaledVector(normal, -(1 + rest) * vn);
+
+        const normalSpeed = this.velocity.dot(normal);
+        const tangent = this.velocity
+          .clone()
+          .addScaledVector(normal, -normalSpeed);
+        tangent.multiplyScalar(1 - f.collision.friction);
+        this.velocity.copy(
+          normal.clone().multiplyScalar(normalSpeed).add(tangent),
+        );
+
+        const otherBody = hit.collider.parent();
+        if (otherBody && otherBody.isDynamic()) {
+          const impulse = f.mass * impactSpeed * f.collision.crateImpulseScale;
+          otherBody.applyImpulse(
+            {
+              x: normal.x * impulse,
+              y: normal.y * impulse,
+              z: normal.z * impulse,
+            },
+            true,
+          );
         }
       }
     }
+  }
+
+  private isGrounded(): boolean {
+    return this.groundedFlag;
   }
 
   private syncFromBody(): void {
     const t = this.body.translation();
     this.physicsPosition.set(t.x, t.y, t.z);
   }
+
+  private clampToArenaBounds(): void {
+    const half = config.arena.floorSize * 0.5;
+    const margin =
+      config.arena.wallThickness +
+      pCfg.capsuleRadius +
+      config.arena.boundsSafetyMargin;
+    const limit = half - margin;
+    const t = this.body.translation();
+    let x = t.x;
+    let z = t.z;
+    let vx = this.velocity.x;
+    let vz = this.velocity.z;
+    if (x < -limit) {
+      x = -limit;
+      vx = Math.max(0, vx);
+    } else if (x > limit) {
+      x = limit;
+      vx = Math.min(0, vx);
+    }
+    if (z < -limit) {
+      z = -limit;
+      vz = Math.max(0, vz);
+    } else if (z > limit) {
+      z = limit;
+      vz = Math.min(0, vz);
+    }
+    if (x !== t.x || z !== t.z) {
+      this.body.setTranslation({ x, y: t.y, z }, true);
+      this.velocity.x = vx;
+      this.velocity.z = vz;
+      this.physicsPosition.set(x, t.y, z);
+    }
+  }
 }
 
-function lerpAngle(a: number, b: number, t: number): number {
+export function lerpAngle(a: number, b: number, t: number): number {
   const delta = Math.atan2(Math.sin(b - a), Math.cos(b - a));
   return a + delta * t;
+}
+
+function springStep(
+  value: number,
+  velocity: number,
+  target: number,
+  stiffness: number,
+  dampingRatio: number,
+  dt: number,
+): { value: number; velocity: number } {
+  const omega = Math.sqrt(stiffness);
+  const c = 2 * dampingRatio * omega;
+  const accel = -omega * omega * (value - target) - c * velocity;
+  velocity += accel * dt;
+  value += velocity * dt;
+  return { value, velocity };
 }

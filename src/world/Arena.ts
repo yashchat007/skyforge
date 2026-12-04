@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import RAPIER from '@dimforge/rapier3d-compat';
 import { config } from '../config';
 import type { Physics } from '../physics/Physics';
 
@@ -6,8 +7,15 @@ const a = config.arena;
 const half = a.floorSize * 0.5;
 const wh = a.wallHeight;
 
+export interface DynamicCrate {
+  body: RAPIER.RigidBody;
+  mesh: THREE.Mesh;
+  halfExtents: { x: number; y: number; z: number };
+}
+
 export class Arena {
   readonly group = new THREE.Group();
+  readonly crates: DynamicCrate[] = [];
 
   constructor(scene: THREE.Scene, physics: Physics) {
     scene.background = new THREE.Color(a.skyColor);
@@ -24,32 +32,32 @@ export class Arena {
     );
     scene.add(dir);
 
-    this.addBox(
+    this.addStaticBox(
       physics,
       { x: half, y: a.floorHalfThickness, z: half },
       { x: 0, y: -a.floorHalfThickness, z: 0 },
       a.floorColor,
     );
 
-    this.addBox(
+    this.addStaticBox(
       physics,
       { x: half + a.wallThickness, y: wh * 0.5, z: a.wallThickness * 0.5 },
       { x: 0, y: wh * 0.5, z: -half - a.wallThickness * 0.5 },
       a.wallColor,
     );
-    this.addBox(
+    this.addStaticBox(
       physics,
       { x: half + a.wallThickness, y: wh * 0.5, z: a.wallThickness * 0.5 },
       { x: 0, y: wh * 0.5, z: half + a.wallThickness * 0.5 },
       a.wallColor,
     );
-    this.addBox(
+    this.addStaticBox(
       physics,
       { x: a.wallThickness * 0.5, y: wh * 0.5, z: half + a.wallThickness },
       { x: -half - a.wallThickness * 0.5, y: wh * 0.5, z: 0 },
       a.wallColor,
     );
-    this.addBox(
+    this.addStaticBox(
       physics,
       { x: a.wallThickness * 0.5, y: wh * 0.5, z: half + a.wallThickness },
       { x: half + a.wallThickness * 0.5, y: wh * 0.5, z: 0 },
@@ -62,7 +70,7 @@ export class Arena {
       const hy = p.h * 0.5;
       const hz = p.d * 0.5;
       const color = a.pillarColors[i % a.pillarColors.length]!;
-      this.addBox(
+      this.addStaticBox(
         physics,
         { x: hx, y: hy, z: hz },
         { x: p.x, y: hy, z: p.z },
@@ -70,10 +78,41 @@ export class Arena {
       );
     }
 
+    for (const crate of a.crates) {
+      const halfExtents = { x: crate.hx, y: crate.hy, z: crate.hz };
+      const body = physics.addDynamicBox(
+        halfExtents,
+        { x: crate.x, y: crate.hy, z: crate.z },
+        crate.mass,
+      );
+      const geo = new THREE.BoxGeometry(
+        halfExtents.x * 2,
+        halfExtents.y * 2,
+        halfExtents.z * 2,
+      );
+      const mat = new THREE.MeshLambertMaterial({
+        color: a.crateColor,
+        flatShading: true,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(crate.x, crate.hy, crate.z);
+      this.group.add(mesh);
+      this.crates.push({ body, mesh, halfExtents });
+    }
+
     scene.add(this.group);
   }
 
-  private addBox(
+  syncDynamicMeshes(): void {
+    for (const crate of this.crates) {
+      const t = crate.body.translation();
+      const r = crate.body.rotation();
+      crate.mesh.position.set(t.x, t.y, t.z);
+      crate.mesh.quaternion.set(r.x, r.y, r.z, r.w);
+    }
+  }
+
+  private addStaticBox(
     physics: Physics,
     halfExtents: { x: number; y: number; z: number },
     position: { x: number; y: number; z: number },
