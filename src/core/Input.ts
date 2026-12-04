@@ -2,11 +2,16 @@ import { config } from '../config';
 
 const { keys: keyMap } = config.input;
 
-export class Input {
+export interface FireInput {
+  isFireDown(): boolean;
+}
+
+export class Input implements FireInput {
   private readonly down = new Set<string>();
   private readonly pressed = new Set<string>();
   readonly mouseDelta = { x: 0, y: 0 };
   pointerLocked = false;
+  private fireDown = false;
 
   private readonly canvas: HTMLCanvasElement;
 
@@ -17,6 +22,9 @@ export class Input {
     document.addEventListener('pointerlockchange', this.onLockChange);
     this.canvas.addEventListener('click', this.onCanvasClick);
     document.addEventListener('mousemove', this.onMouseMove);
+    this.canvas.addEventListener('mousedown', this.onMouseDown);
+    window.addEventListener('mouseup', this.onMouseUp);
+    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
@@ -39,6 +47,9 @@ export class Input {
 
   private readonly onLockChange = (): void => {
     this.pointerLocked = document.pointerLockElement === this.canvas;
+    if (!this.pointerLocked) {
+      this.fireDown = false;
+    }
   };
 
   private readonly onCanvasClick = (): void => {
@@ -51,6 +62,18 @@ export class Input {
     if (document.pointerLockElement !== this.canvas) return;
     this.mouseDelta.x += e.movementX;
     this.mouseDelta.y += e.movementY;
+  };
+
+  private readonly onMouseDown = (e: MouseEvent): void => {
+    if (e.button === 0 && this.pointerLocked) {
+      this.fireDown = true;
+    }
+  };
+
+  private readonly onMouseUp = (e: MouseEvent): void => {
+    if (e.button === 0) {
+      this.fireDown = false;
+    }
   };
 
   /** Clear latched key presses after the sim consumed at least one fixed step. */
@@ -72,6 +95,15 @@ export class Input {
     return this.isDown(keyMap.boost) || this.isDown(keyMap.boostAlt);
   }
 
+  isFireDown(): boolean {
+    return this.pointerLocked && this.fireDown;
+  }
+
+  setFireDownForTest(down: boolean): void {
+    this.fireDown = down;
+    this.pointerLocked = true;
+  }
+
   consumeMouseDelta(): { x: number; y: number } {
     const dx = this.mouseDelta.x;
     const dy = this.mouseDelta.y;
@@ -86,5 +118,7 @@ export class Input {
     document.removeEventListener('pointerlockchange', this.onLockChange);
     this.canvas.removeEventListener('click', this.onCanvasClick);
     document.removeEventListener('mousemove', this.onMouseMove);
+    this.canvas.removeEventListener('mousedown', this.onMouseDown);
+    window.removeEventListener('mouseup', this.onMouseUp);
   }
 }

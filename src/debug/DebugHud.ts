@@ -1,4 +1,6 @@
 import { config } from '../config';
+import type { Repulsor } from '../combat/Repulsor';
+import type { TargetDummyManager } from '../entities/TargetDummy';
 import type { Player, PlayerMovementState } from '../entities/Player';
 
 const hudCfg = config.hud;
@@ -9,7 +11,12 @@ export class DebugHud {
   private fpsAccum = 0;
   private displayFps = 0;
 
-  constructor() {
+  private readonly repulsor: Repulsor;
+  private readonly dummies: TargetDummyManager;
+
+  constructor(repulsor: Repulsor, dummies: TargetDummyManager) {
+    this.repulsor = repulsor;
+    this.dummies = dummies;
     const el = document.querySelector<HTMLElement>('#hud');
     if (!el) {
       throw new Error('#hud element not found');
@@ -41,6 +48,9 @@ export class DebugHud {
       `thrust: ${thrust.toFixed(0)}%`,
       `state: ${formatState(state)}`,
       `dodge cd: ${cooldown > 0 ? cooldown.toFixed(2) + 's' : 'ready'}`,
+      `shots: ${this.repulsor.getShotsFired()}`,
+      `hits: ${this.repulsor.getHits()}`,
+      `dummies: ${this.dummies.getAliveCount()}`,
     ].join('\n');
   }
 }

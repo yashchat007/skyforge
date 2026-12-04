@@ -16,6 +16,7 @@ export class FollowCamera {
   private readonly shakeOffset = new THREE.Vector3();
   private currentFov = c.fov;
   private shakePhase = 0;
+  private recoilPitchKick = 0;
   private initialized = false;
 
   constructor(aspect: number) {
@@ -38,6 +39,28 @@ export class FollowCamera {
 
   getYaw(): number {
     return this.yaw;
+  }
+
+  setTestView(yaw: number, pitch: number): void {
+    this.yaw = yaw;
+    this.pitch = pitch;
+    this.recoilPitchKick = 0;
+    this.initialized = false;
+  }
+
+  addRecoilKick(amount: number): void {
+    this.recoilPitchKick += amount;
+  }
+
+  sampleAimRay(
+    player: Player,
+    outOrigin: THREE.Vector3,
+    outDirection: THREE.Vector3,
+  ): void {
+    const dt = 1 / 60;
+    this.update(dt, player);
+    outOrigin.copy(this.camera.position);
+    this.camera.getWorldDirection(outDirection);
   }
 
   update(dt: number, player: Player): void {
@@ -67,10 +90,14 @@ export class FollowCamera {
 
     const landingDip = player.getLandingCompression() * c.landingDipScale;
 
+    const recoilDecay = config.repulsor.recoil.cameraDecay;
+    this.recoilPitchKick *= Math.exp(-recoilDecay * dt);
+    const pitch = this.pitch + this.recoilPitchKick;
+
     const offset = new THREE.Vector3(
-      Math.sin(this.yaw) * Math.cos(this.pitch) * dist,
-      Math.sin(this.pitch) * dist + c.height - landingDip,
-      Math.cos(this.yaw) * Math.cos(this.pitch) * dist,
+      Math.sin(this.yaw) * Math.cos(pitch) * dist,
+      Math.sin(pitch) * dist + c.height - landingDip,
+      Math.cos(this.yaw) * Math.cos(pitch) * dist,
     );
 
     this.targetLook.set(

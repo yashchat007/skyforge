@@ -53,8 +53,8 @@ export class Player {
   private readonly prevVelocity = new THREE.Vector3();
   private readonly accel = new THREE.Vector3();
 
-  private readonly body: RAPIER.RigidBody;
-  private readonly collider: RAPIER.Collider;
+  readonly body: RAPIER.RigidBody;
+  readonly collider: RAPIER.Collider;
   private readonly controller: RAPIER.KinematicCharacterController;
   private readonly collisionScratch = new CharacterCollision();
   private simTime = 0;
@@ -174,6 +174,21 @@ export class Player {
 
   getBoostRamp(): number {
     return this.boostRamp;
+  }
+
+  applyRecoil(shotDirection: THREE.Vector3, deltaV: number): void {
+    this.velocity.addScaledVector(shotDirection, -deltaV);
+  }
+
+  getMuzzleWorldPosition(out: THREE.Vector3): void {
+    const m = config.repulsor.muzzleLocal;
+    const sin = Math.sin(this.renderYaw);
+    const cos = Math.cos(this.renderYaw);
+    out.set(
+      this.renderPosition.x + m.x * cos + m.z * sin,
+      this.renderPosition.y + m.y,
+      this.renderPosition.z - m.x * sin + m.z * cos,
+    );
   }
 
   snapshot(): PlayerSnapshot {
@@ -365,6 +380,11 @@ export class Player {
     this.body.setTranslation({ x, y, z }, true);
     this.syncFromBody();
     this.prevPhysicsPosition.copy(this.physicsPosition);
+    this.renderPosition.copy(this.physicsPosition);
+    this.prevPhysicsYaw = this.facingYaw;
+    this.renderYaw = this.facingYaw;
+    this.group.position.copy(this.renderPosition);
+    this.group.rotation.y = this.renderYaw;
   }
 
   private applyDodgeImpulse(input: PlayerInput, cameraYaw: number): void {
