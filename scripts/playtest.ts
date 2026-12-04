@@ -47,7 +47,14 @@ interface Snapshot {
   combatGraceActive: boolean;
   glowSpriteTransparent: boolean;
   glowSpriteHasMap: boolean;
+  minFps: number;
+  maxFrameMs: number;
+  sampleSeconds: number;
+  minLivingDroneDistance: number;
 }
+
+const LOOK_SENS = 0.0022;
+const LUMA_MIN = 25;
 
 function assert(cond: boolean, msg: string): void {
   if (!cond) throw new Error(msg);
@@ -189,6 +196,67 @@ async function mouseMoveRel(
   mouseY = ny;
   await page.waitForTimeout(120);
   return moveDiag;
+}
+
+function wrapPi(a: number): number {
+  let x = a;
+  while (x > Math.PI) x -= Math.PI * 2;
+  while (x < -Math.PI) x += Math.PI * 2;
+  return x;
+}
+
+async function setLook(page: Page, yawRad: number, pitchRad: number): Promise<void> {
+  for (let i = 0; i < 8; i++) {
+    const s = await snap(page);
+    const dyaw = wrapPi(yawRad - (s.camYawDeg * Math.PI) / 180);
+    const dpitch = pitchRad - (s.inputPitchDeg * Math.PI) / 180;
+    if (Math.abs(dyaw) < 0.02 && Math.abs(dpitch) < 0.02) return;
+    await relMouse(page, -dyaw / LOOK_SENS, -dpitch / LOOK_SENS);
+  }
+}
+
+async function assertNoDarkSlab(page: Page, label: string): Promise<void> {
+  const cells = await page.evaluate(() => {
+    const src = document.querySelector('canvas#game') as HTMLCanvasElement | null;
+    if (!src) return [] as number[];
+    const c = document.createElement('canvas');
+    c.width = 4;
+    c.height = 4;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return [] as number[];
+    ctx.drawImage(src, 0, 0, 4, 4);
+    const data = ctx.getImageData(0, 0, 4, 4).data;
+    const out: number[] = [];
+    for (let i = 0; i < 16; i++) {
+      const o = i * 4;
+      out.push(0.2126 * data[o]! + 0.7152 * data[o + 1]! + 0.0722 * data[o + 2]!);
+    }
+    return out;
+  });
+  assert(cells.length === 16, `${label}: luminance grid unreadable`);
+  let min = 255;
+  for (const v of cells) min = Math.min(min, v);
+  assert(
+    min >= LUMA_MIN,
+    `${label}: dark slab cell luma ${min.toFixed(1)} < ${LUMA_MIN} [${cells.map((v) => v.toFixed(0)).join(',')}]`,
+  );
+}
+
+async function assertLookPose(page: Page, label: string): Promise<void> {
+  const s = await snap(page);
+  assert(
+    s.inputPitchDeg >= -60.05 && s.inputPitchDeg <= 60.05,
+    `${label}: pitch ${s.inputPitchDeg.toFixed(2)}° outside ±60`,
+  );
+  assert(
+    Math.abs(s.rollRadians) < (0.35 * Math.PI) / 180,
+    `${label}: camera roll ${((s.rollRadians * 180) / Math.PI).toFixed(3)}°`,
+  );
+  assert(
+    s.suitPitchDeg <= 15.05 && s.suitBankDeg <= 15.05,
+    `${label}: suit pitch ${s.suitPitchDeg.toFixed(2)}° bank ${s.suitBankDeg.toFixed(2)}°`,
+  );
+  await assertNoDarkSlab(page, label);
 }
 
 async function armCanvasAim(page: Page): Promise<void> {
@@ -407,6 +475,26 @@ async function run(): Promise<void> {
       Math.abs(pitchRecovered) <= 15.01,
       `pitch recovery failed (${pitchRecovered.toFixed(2)}°, wanted within 15° of level)`,
     );
+    await page.mouse.up({ button: 'left' });
+
+    const pitches = [(-20 * Math.PI) / 180, 0, (30 * Math.PI) / 180];
+    for (const pitch of pitches) {
+      for (let step = 0; step < 12; step++) {
+        const yaw = (step * 30 * Math.PI) / 180;
+        await setLook(page, yaw, pitch);
+        const tag = `yaw${step * 30}-pitch${Math.round((pitch * 180) / Math.PI)}`;
+        await assertLookPose(page, tag);
+      }
+    }
+    await page.evaluate(() => {
+      window.__skyforge!.applyPlaytestRelativeDelta(4500, 0);
+      window.__skyforge!.applyPlaytestRelativeDelta(-9000, 2200);
+      window.__skyforge!.applyPlaytestRelativeDelta(0, 6000);
+      window.__skyforge!.applyPlaytestRelativeDelta(0, -12000);
+      window.__skyforge!.tickLookInput(4);
+    });
+    await assertLookPose(page, 'extreme-mouse');
+    await setLook(page, Math.PI, (-11 * Math.PI) / 180);
 
     await page.waitForTimeout(2000);
     const duringGrace = await snap(page);
@@ -514,11 +602,23 @@ async function run(): Promise<void> {
       if (attempt === 0) {
         await shot(page, '07-crosshair-on-drone');
       }
+      let savedHitFx = false;
       for (let c = 0; c < 12; c++) {
         await aimDroneByIndex(page, targetDrone, 12);
-        await fireClick(page);
-        await page.waitForTimeout(120);
-        landed = (await snap(page)).hits - hitsBefore30;
+        await page.mouse.up({ button: 'left' });
+        await page.mouse.down({ button: 'left' });
+        for (let p = 0; p < 14; p++) {
+          await page.waitForTimeout(30);
+          const mid = await snap(page);
+          landed = mid.hits - hitsBefore30;
+          if (!savedHitFx && landed >= 1) {
+            await shot(page, 'hit-marker');
+            await shot(page, 'impact-spark');
+            savedHitFx = true;
+          }
+          if (landed >= 3) break;
+        }
+        await page.mouse.up({ button: 'left' });
         if (landed >= 3) break;
       }
       dist30snap = (await snap(page)).nearestDroneDistance;
@@ -594,14 +694,21 @@ async function run(): Promise<void> {
       if (target < 0) break;
       const killsStart = (await snap(page)).missionKills;
       await aimDroneByIndex(page, target, 60);
-      for (let burst = 0; burst < 10; burst++) {
+      let savedKill = false;
+      for (let burst = 0; burst < 10 && !savedKill; burst++) {
         await aimDroneByIndex(page, target, 6);
-        await fireClick(page);
-        await page.waitForTimeout(100);
-        const stillAlive = await page.evaluate((i) => {
-          return window.__skyforge!.getDroneScreenPosition(i)?.alive ?? false;
-        }, target);
-        if (!stillAlive) break;
+        await page.mouse.up({ button: 'left' });
+        await page.mouse.down({ button: 'left' });
+        for (let p = 0; p < 14; p++) {
+          await page.waitForTimeout(30);
+          const killsMid = (await snap(page)).missionKills;
+          if (killsMid > killsStart) {
+            await shot(page, 'kill-explosion');
+            savedKill = true;
+            break;
+          }
+        }
+        await page.mouse.up({ button: 'left' });
       }
       const killsNow = (await snap(page)).missionKills;
       if (killsNow > killsBeforeAll) {
@@ -626,17 +733,34 @@ async function run(): Promise<void> {
 
     await page.waitForTimeout(1200);
     const final = await snap(page);
+    assert(
+      final.sampleSeconds >= 60,
+      `standoff sample window ${final.sampleSeconds.toFixed(1)}s < 60s`,
+    );
+    assert(
+      final.minLivingDroneDistance >= 12,
+      `living drone within 12m (min ${final.minLivingDroneDistance.toFixed(2)}m)`,
+    );
+    assert(final.maxFrameMs < 400, `long hitch ${final.maxFrameMs.toFixed(0)}ms`);
     console.log(
-      `playtest avg fps: ${final.averageFps.toFixed(1)} nearestDrone=${final.nearestDroneDistance.toFixed(0)}m`,
+      `playtest avg fps: ${final.averageFps.toFixed(1)} min fps: ${final.minFps.toFixed(1)} maxFrameMs: ${final.maxFrameMs.toFixed(0)} nearestDrone=${final.nearestDroneDistance.toFixed(0)}m minLiving=${final.minLivingDroneDistance.toFixed(1)}m`,
     );
     await shot(page, '06-final');
     await browser.close();
     console.log(
-      'playtest assertions: look-luminance ok, mouse-yaw-pitch ok, movementX ok, first-shot ok, attack-cap ok, strafe-hp ok, pitch-recovery ok, 30m-hits>=3 ok, mission-kills=5 ok',
+      'playtest assertions: look-luminance ok, mouse-yaw-pitch ok, movementX ok, first-shot ok, attack-cap ok, strafe-hp ok, pitch-recovery ok, view-sweep pitch/roll/suit/luma ok, 30m-hits>=3 ok, standoff>=12m ok, mission-kills=5 ok, ' +
+        `fps avg=${final.averageFps.toFixed(1)} min=${final.minFps.toFixed(1)}`,
     );
     console.log('playtest: ok');
+    process.exit(0);
   } finally {
-    preview?.kill('SIGTERM');
+    if (preview?.pid) {
+      try {
+        process.kill(-preview.pid, 'SIGKILL');
+      } catch {
+        preview.kill('SIGKILL');
+      }
+    }
   }
 }
 

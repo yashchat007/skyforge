@@ -52,6 +52,11 @@ export class ProjectilePool {
   private readonly lastHitPoint = new THREE.Vector3();
   private lastHitValid = false;
   private playerHitListener: ((point: THREE.Vector3) => void) | null = null;
+  private readonly dispScratch = new THREE.Vector3();
+  private readonly normalScratch = new THREE.Vector3();
+  private readonly dirScratch = new THREE.Vector3();
+  private readonly pointScratch = new THREE.Vector3();
+  private readonly trailBack = new THREE.Vector3();
 
   private readonly scene: THREE.Scene;
   private readonly physics: Physics;
@@ -291,7 +296,7 @@ export class ProjectilePool {
       let hit = false;
 
       for (let i = 0; i < steps && !hit; i++) {
-        const disp = proj.velocity.clone().multiplyScalar(subDt);
+        const disp = this.dispScratch.copy(proj.velocity).multiplyScalar(subDt);
         const cast = this.physics.world.castShape(
           { x: proj.position.x, y: proj.position.y, z: proj.position.z },
           { w: 1, x: 0, y: 0, z: 0 },
@@ -309,21 +314,17 @@ export class ProjectilePool {
 
         if (cast) {
           const toi = cast.time_of_impact;
-          proj.position.add(disp.clone().multiplyScalar(toi));
-          proj.distance += disp.length() * toi;
-          const collider = cast.collider;
-          const normal = new THREE.Vector3(
-            cast.normal1.x,
-            cast.normal1.y,
-            cast.normal1.z,
-          );
-          const dir = proj.velocity.clone().normalize();
-          const point = proj.position.clone();
+          const travel = disp.length() * toi;
+          proj.position.addScaledVector(disp, toi);
+          proj.distance += travel;
+          this.normalScratch.set(cast.normal1.x, cast.normal1.y, cast.normal1.z);
+          this.dirScratch.copy(proj.velocity).normalize();
+          this.pointScratch.copy(proj.position);
           this.resolveHit({
-            collider,
-            point,
-            normal,
-            direction: dir,
+            collider: cast.collider,
+            point: this.pointScratch,
+            normal: this.normalScratch,
+            direction: this.dirScratch,
             impulse: config.repulsor.crateImpulse,
             faction: proj.faction,
           });
@@ -386,9 +387,9 @@ export class ProjectilePool {
       proj.faction === 'player'
         ? config.repulsor.projectile.trailLength
         : config.enemyProjectile.trailLength;
-    const back = proj.velocity.clone().normalize().multiplyScalar(-len);
+    const back = this.trailBack.copy(proj.velocity).normalize().multiplyScalar(-len);
     const a = proj.position;
-    const b = proj.position.clone().add(back);
+    const b = this.pointScratch.copy(proj.position).add(back);
     const pos = proj.trail.geometry.attributes.position as THREE.BufferAttribute;
     pos.setXYZ(0, a.x, a.y, a.z);
     pos.setXYZ(1, b.x, b.y, b.z);

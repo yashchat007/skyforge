@@ -7,7 +7,7 @@ import type { HitListener } from '../combat/HitRegistry';
 import type { ProjectileHit } from '../combat/Projectile';
 import { DroneBrain, DroneState } from '../ai/DroneBrain';
 import { ChunkDebris, spawnChunkBurst } from '../fx/ChunkDebris';
-import { COLLIDER_DRONE } from '../physics/CollisionGroups';
+import { CAMERA_ARM_FILTER_MASK, COLLIDER_DRONE } from '../physics/CollisionGroups';
 import { getRadialGlowTexture } from '../fx/radialGlowTexture';
 import type { Events } from '../core/Events';
 import type { Physics } from '../physics/Physics';
@@ -51,6 +51,8 @@ export class Drone implements HitListener {
   private thrustEnabled = true;
   private aggroEnabled = true;
 
+  private readonly overlapBall: RAPIER.Ball;
+  private readonly spaceRay: RAPIER.Ray;
   private readonly physics: Physics;
   private readonly factionMap: ColliderFactionMap;
   private readonly registry: import('../combat/HitRegistry').HitRegistry;
@@ -67,6 +69,8 @@ export class Drone implements HitListener {
     events: Events | null = null,
   ) {
     this.physics = physics;
+    this.overlapBall = new RAPIER.Ball(d.capsuleRadius);
+    this.spaceRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 1, z: 0 });
     this.registry = registry;
     this.factionMap = factionMap;
     this.events = events;
@@ -111,8 +115,6 @@ export class Drone implements HitListener {
       }),
     );
     this.accentStrip.position.set(0, 0.16, 0.34);
-    const eyeLight = new THREE.PointLight(d.accentColor, 2.4, 22);
-    eyeLight.position.set(0, 0.05, 0.42);
     const glowTex = getRadialGlowTexture();
     this.glowMaterial = new THREE.SpriteMaterial({
       map: glowTex,
@@ -134,7 +136,6 @@ export class Drone implements HitListener {
       this.glowSprite,
       this.emitter,
       this.accentStrip,
-      eyeLight,
     );
     this.group.position.copy(this.spawnPos);
     scene.add(this.group);
@@ -300,6 +301,7 @@ export class Drone implements HitListener {
     }
     this.syncFromBody();
     this.syncHitbox();
+    this.enforceSpacing(player, peers);
   }
 
   updateVisual(dt: number): void {
@@ -401,6 +403,180 @@ export class Drone implements HitListener {
     this.factionMap.unregister(this.hitCollider);
     this.factionMap.unregister(this.collider);
     this.group.removeFromParent();
+  }
+
+  private enforceSpacing(player: Player, peers: readonly Drone[]): void {
+    if (this.lockAtSpawnForTestFlag || this.deadVisual || this.despawning) return;
+    if (!this.isAlive()) return;
+    this.separateFromPeers(peers);
+    this.enforcePlayerBubble(player);
+  }
+
+  private separateFromPeers(peers: readonly Drone[]): void {
+    const minS = d.separationMin;
+    for (const peer of peers) {
+      if (peer === this || !peer.isAlive()) continue;
+      const dx = this.physicsPosition.x - peer.physicsPosition.x;
+      const dy = this.physicsPosition.y - peer.physicsPosition.y;
+      const dz = this.physicsPosition.z - peer.physicsPosition.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist >= minS || dist < 1e-4) continue;
+      const inv = 1 / dist;
+      const push = (minS - dist) * 0.5;
+      const nx = this.physicsPosition.x + dx * inv * push;
+      const ny = this.physicsPosition.y + dy * inv * push;
+      const nz = this.physicsPosition.z + dz * inv * push;
+      if (!this.overlapsStatic(nx, ny, nz)) {
+        this.commitTranslation(nx, ny, nz);
+      }
+      const closing = -(
+        this.velocity.x * dx * inv +
+        this.velocity.y * dy * inv +
+        this.velocity.z * dz * inv
+      );
+      if (closing > 0) {
+        this.velocity.x += dx * inv * closing;
+        this.velocity.y += dy * inv * closing;
+        this.velocity.z += dz * inv * closing;
+      }
+    }
+  }
+
+  private enforcePlayerBubble(player: Player): void {
+    const minD = d.minPlayerDistance + d.standoffPadding;
+    const px = player.physicsPosition.x;
+    const py = player.physicsPosition.y;
+    const pz = player.physicsPosition.z;
+    let dx = this.physicsPosition.x - px;
+    let dy = this.physicsPosition.y - py;
+    let dz = this.physicsPosition.z - pz;
+    let dist = Math.hypot(dx, dy, dz);
+    if (dist >= minD) {
+      this.limitClosingSpeed(dx, dy, dz, dist, minD);
+      return;
+    }
+    if (dist < 0.05) {
+      const ang = this.droneIndex * 2.399963;
+      dx = Math.cos(ang);
+      dy = 0.12;
+      dz = Math.sin(ang);
+      dist = Math.hypot(dx, dy, dz);
+    }
+    const inv = 1 / dist;
+    const rx = dx * inv;
+    const ry = dy * inv;
+    const rz = dz * inv;
+    const nx = px + rx * minD;
+    const ny = py + ry * minD;
+    const nz = pz + rz * minD;
+    if (
+      !this.segmentHitsStatic(
+        this.physicsPosition.x,
+        this.physicsPosition.y,
+        this.physicsPosition.z,
+        nx,
+        ny,
+        nz,
+      ) &&
+      !this.overlapsStatic(nx, ny, nz)
+    ) {
+      this.commitTranslation(nx, ny, nz);
+    } else {
+      const h = Math.hypot(dx, dz) || 1;
+      const hx = px + (dx / h) * minD;
+      const hz = pz + (dz / h) * minD;
+      const hy = Math.max(this.physicsPosition.y, py);
+      if (!this.overlapsStatic(hx, hy, hz)) {
+        this.commitTranslation(hx, hy, hz);
+      }
+    }
+    this.limitClosingSpeed(rx, ry, rz, 1, 0);
+  }
+
+  private limitClosingSpeed(
+    dx: number,
+    dy: number,
+    dz: number,
+    dist: number,
+    floorDist: number,
+  ): void {
+    if (dist < 1e-5) return;
+    const inv = 1 / dist;
+    const rx = dx * inv;
+    const ry = dy * inv;
+    const rz = dz * inv;
+    const outward =
+      this.velocity.x * rx + this.velocity.y * ry + this.velocity.z * rz;
+    const closing = -outward;
+    const limit = floorDist <= 0 ? 0 : Math.max(0, (dist - floorDist) * 5);
+    if (closing > limit) {
+      const remove = closing - limit;
+      this.velocity.x += rx * remove;
+      this.velocity.y += ry * remove;
+      this.velocity.z += rz * remove;
+    }
+  }
+
+  private commitTranslation(x: number, y: number, z: number): void {
+    this.body.setTranslation({ x, y, z }, true);
+    this.physicsPosition.set(x, y, z);
+    this.syncHitbox();
+  }
+
+  private segmentHitsStatic(
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+  ): boolean {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const dz = bz - az;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 1e-4) return false;
+    const origin = this.spaceRay.origin;
+    const dir = this.spaceRay.dir;
+    origin.x = ax;
+    origin.y = ay;
+    origin.z = az;
+    dir.x = dx / len;
+    dir.y = dy / len;
+    dir.z = dz / len;
+    const hit = this.physics.world.castRay(
+      this.spaceRay,
+      len,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (collider) => {
+        if (collider.isSensor()) return false;
+        const membership = (collider.collisionGroups() >>> 16) & 0xffff;
+        return (membership & CAMERA_ARM_FILTER_MASK) !== 0;
+      },
+    );
+    return hit !== null;
+  }
+
+  private overlapsStatic(x: number, y: number, z: number): boolean {
+    const hit = this.physics.world.intersectionWithShape(
+      { x, y: y + d.capsuleHalfHeight + d.capsuleRadius, z },
+      { w: 1, x: 0, y: 0, z: 0 },
+      this.overlapBall,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (collider) => {
+        if (collider.isSensor()) return false;
+        const membership = (collider.collisionGroups() >>> 16) & 0xffff;
+        return (membership & CAMERA_ARM_FILTER_MASK) !== 0;
+      },
+    );
+    return hit !== null;
   }
 
   private applyFlightForces(

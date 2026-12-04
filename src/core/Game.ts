@@ -96,11 +96,15 @@ export class Game {
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       antialias: config.renderer.antialias,
+      powerPreference: 'high-performance',
       preserveDrawingBuffer: captureFriendly,
     });
     this.renderer.setPixelRatio(
-      Math.min(window.devicePixelRatio, config.renderer.maxPixelRatio),
+      Math.min(window.devicePixelRatio || 1, config.renderer.maxPixelRatio),
     );
+    this.renderer.shadowMap.enabled = config.renderer.shadows;
+    this.renderer.shadowMap.autoUpdate = config.renderer.shadows;
+    this.renderer.shadowMap.type = THREE.BasicShadowMap;
     this.renderer.setSize(this.canvas.clientWidth, this.canvas.clientHeight, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -375,6 +379,8 @@ export class Game {
           (this.browserPlaytestHarness && this.input.isPlaytestLookActive()));
       if (lookActive) {
         this.camera.updateFromInput(this.input);
+      } else {
+        this.input.consumeMouseDelta();
       }
       const aimUiActive =
         this.input.pointerLocked ||

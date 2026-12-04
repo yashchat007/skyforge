@@ -99,7 +99,8 @@ export const config = {
       dodge: 'KeyQ',
     },
     mouseSensitivity: 0.0022,
-    mouseDeltaClamp: 64,
+    /** 0 disables the per-event cap. A 64px cap ate real pointer-lock flicks. */
+    mouseDeltaClamp: 0,
   },
   camera: {
     distance: 5.5,
@@ -129,6 +130,8 @@ export const config = {
     impactShakeDecay: 14,
     landingDipScale: 0.55,
     collisionMargin: 0.35,
+    /** Sphere cast radius for the spring arm, so the near plane stays outside walls. */
+    armRadius: 0.42,
     intro: {
       durationSec: 2.5,
       wideEye: { x: 1.4, y: 5.8, z: 93 },
@@ -140,6 +143,9 @@ export const config = {
     antialias: true,
     toneMappingExposure: 1,
     maxPixelRatio: 1.5,
+    /** Shadows stay off. If enabled, keep the map small. */
+    shadows: false,
+    shadowMapSize: 512,
   },
   hud: {
     fpsRefreshInterval: 0.25,
@@ -168,7 +174,15 @@ export const config = {
     orbitRadius: 22,
     attackAltitudeBand: 8,
     attackRangeMin: 15,
-    attackRangeMax: 35,
+    attackRangeMax: 30,
+    /** Hard minimum distance from the player. Inside this, drones steer out. */
+    minPlayerDistance: 12,
+    /**
+     * Extra meters beyond minPlayerDistance so render interpolation
+     * cannot sample a living drone inside 12m.
+     */
+    standoffPadding: 1.75,
+    separationMin: 4,
     orbitSpeed: 0.35,
     lostTargetSeconds: 2.8,
     patrolSpeed: 5,
@@ -273,10 +287,10 @@ export const config = {
   },
   impactFx: {
     poolSize: 24,
-    duration: 0.15,
-    scale: 0.55,
-    expand: 2.8,
-    color: 0xfff2aa,
+    duration: 0.22,
+    scale: 2.8,
+    expand: 1.15,
+    color: 0xfff4b0,
   },
   targetDummy: {
     maxHp: 3,
@@ -309,7 +323,7 @@ export const config = {
     fogColor: 0x9ec5e8,
     fogNear: 40,
     fogFar: 220,
-    ambientIntensity: 0.45,
+    ambientIntensity: 0.92,
     dirLightIntensity: 1.1,
     dirLightPosition: { x: 60, y: 100, z: 40 },
     ambientLightColor: 0xffffff,
@@ -324,7 +338,7 @@ export const config = {
       halfWidth: 7,
       halfDepth: 5,
       emissiveEdge: 0x44aaff,
-      fill: 0x2a3540,
+      fill: 0x4a6074,
     },
     pillars: [
       { x: -30, z: -25, w: 6, d: 6, h: 8 },

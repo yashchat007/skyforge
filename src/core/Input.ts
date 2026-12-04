@@ -88,7 +88,11 @@ export class Input implements FireInput {
   };
 
   requestPointerLock(): void {
+    if (this.playtestHarness) return;
     if (document.pointerLockElement !== this.canvas) {
+      this.ignoreNextMouseMove = true;
+      this.mouseDelta.x = 0;
+      this.mouseDelta.y = 0;
       void this.canvas.requestPointerLock();
     }
   }

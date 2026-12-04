@@ -30,6 +30,12 @@ export class Arena {
       a.dirLightPosition.y,
       a.dirLightPosition.z,
     );
+    dir.castShadow = config.renderer.shadows;
+    dir.shadow.mapSize.set(
+      config.renderer.shadowMapSize,
+      config.renderer.shadowMapSize,
+    );
+    dir.shadow.bias = -0.0005;
     scene.add(dir);
 
     this.addStaticBox(

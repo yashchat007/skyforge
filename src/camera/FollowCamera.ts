@@ -7,28 +7,46 @@ import type { Physics } from '../physics/Physics';
 import { CAMERA_ARM_FILTER_MASK } from '../physics/CollisionGroups';
 
 const c = config.camera;
-const sens = config.input.mouseSensitivity;
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 const FORWARD_SCRATCH = new THREE.Vector3();
 const RIGHT_SCRATCH = new THREE.Vector3();
+const CAM_UP = new THREE.Vector3();
+const CAM_BACK = new THREE.Vector3();
+const BASIS = new THREE.Matrix4();
+const IDENT_ROT = { w: 1, x: 0, y: 0, z: 0 };
 
+/**
+ * Third-person spring arm.
+ *
+ * The previous arm cast a zero-radius ray and then pushed the camera back out
+ * to minArmLength even when that point was past the hit. A straight-line
+ * position lerp also cut through the suit and through static boxes. At yaw
+ * near 270° the perimeter wall plane filled the left half of the view from
+ * inside the mesh; at positive pitch the floor slab did the same to the lower
+ * view. Single-sided geometry clipped by the near plane reads as a near-black
+ * slab. The arm is now a sphere cast against static colliders and the camera
+ * is placed on that safe segment — never beyond the contact, and never via a
+ * chord that passes through geometry.
+ */
 export class FollowCamera {
   readonly camera: THREE.PerspectiveCamera;
   private yaw = c.initialYaw;
   private pitch: number = c.initialPitch;
   private readonly currentPos = new THREE.Vector3();
-  private readonly targetLook = new THREE.Vector3();
-  private readonly currentLook = new THREE.Vector3();
   private readonly shakeOffset = new THREE.Vector3();
   private readonly desiredPosScratch = new THREE.Vector3();
   private readonly pivotScratch = new THREE.Vector3();
+  private readonly elevatedPivot = new THREE.Vector3();
   private readonly armDirScratch = new THREE.Vector3();
   private readonly introEye = new THREE.Vector3();
   private readonly introLook = new THREE.Vector3();
   private readonly followPosScratch = new THREE.Vector3();
   private readonly followLookScratch = new THREE.Vector3();
-  private currentArmLength = c.distance;
-  private currentFov = c.fov;
+  private readonly blendedPos = new THREE.Vector3();
+  private readonly armRay: RAPIER.Ray;
+  private readonly armBall: RAPIER.Ball;
+  private currentArmLength: number = c.distance;
+  private currentFov: number = c.fov;
   private shakePhase = 0;
   private recoilPitchKick = 0;
   private initialized = false;
@@ -39,7 +57,9 @@ export class FollowCamera {
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(c.fov, aspect, c.near, c.far);
     this.currentPos.set(0, c.height, -c.distance);
-    this.currentLook.set(0, c.lookHeight, 0);
+    this.armRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 });
+    this.armBall = new RAPIER.Ball(c.armRadius);
+    this.camera.up.copy(WORLD_UP);
   }
 
   setPhysics(physics: Physics): void {
@@ -56,6 +76,7 @@ export class FollowCamera {
   }
 
   updateFromInput(input: Input): void {
+    const sens = config.input.mouseSensitivity;
     const { x: mx, y: my } = input.consumeMouseDelta();
     this.yaw -= mx * sens;
     this.pitch -= my * sens;
@@ -103,6 +124,7 @@ export class FollowCamera {
     this.currentArmLength = c.distance;
     this.pitch = c.initialPitch;
     this.yaw = c.initialYaw;
+    this.recoilPitchKick = 0;
   }
 
   setTestView(yaw: number, pitch: number): void {
@@ -131,26 +153,12 @@ export class FollowCamera {
     outOrigin: THREE.Vector3,
     outDirection: THREE.Vector3,
   ): void {
-    const playerPos = player.renderPosition;
-    const boosting = player.getBoostRamp() > 0.08;
-    const dist = c.distance + (boosting ? c.boostDistanceExtra : 0);
-    const landingDip = player.getLandingCompression() * c.landingDipScale;
-    const pitch = this.pitch + this.recoilPitchKick;
-    const forward = this.viewForward(pitch, FORWARD_SCRATCH);
-    const right = this.viewRight(forward, RIGHT_SCRATCH);
-    const pivot = this.pivotScratch.set(
-      playerPos.x,
-      playerPos.y + c.shoulderHeight - landingDip * 0.25,
-      playerPos.z,
-    );
-    const idealPos = this.desiredPosScratch
-      .copy(pivot)
-      .addScaledVector(right, c.shoulderLateral)
-      .addScaledVector(WORLD_UP, c.cameraRise)
-      .addScaledVector(forward, -dist);
-    const solved = this.resolveArmCollision(pivot, idealPos, player);
-    outOrigin.copy(solved);
-    outDirection.copy(forward).normalize();
+    if (!this.initialized) {
+      this.update(0, player);
+    } else {
+      this.applyViewOrientation();
+    }
+    this.sampleCrosshairRay(outOrigin, outDirection);
   }
 
   /** World ray through viewport center (crosshair). */
@@ -171,18 +179,45 @@ export class FollowCamera {
     return this.camera.position.distanceTo(player.renderPosition);
   }
 
+  /** Roll about the view axis. Zero when camera right is horizontal. */
   getRollRadians(): number {
-    const dot = THREE.MathUtils.clamp(this.camera.up.dot(WORLD_UP), -1, 1);
-    return Math.acos(dot);
+    this.camera.updateMatrixWorld(true);
+    const rightY = this.camera.matrixWorld.elements[1] ?? 0;
+    return Math.asin(THREE.MathUtils.clamp(rightY, -1, 1));
   }
 
   private viewForward(pitch: number, out: THREE.Vector3): THREE.Vector3 {
     const cp = Math.cos(pitch);
-    return out.set(Math.sin(this.yaw) * cp, Math.sin(pitch), Math.cos(this.yaw) * cp);
+    return out.set(
+      Math.sin(this.yaw) * cp,
+      Math.sin(pitch),
+      Math.cos(this.yaw) * cp,
+    );
   }
 
-  private viewRight(forward: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
-    return out.crossVectors(forward, WORLD_UP).normalize();
+  /** Build a camera basis whose right axis stays in the horizontal plane. */
+  private orientAlong(forward: THREE.Vector3): void {
+    RIGHT_SCRATCH.crossVectors(forward, WORLD_UP);
+    if (RIGHT_SCRATCH.lengthSq() < 1e-8) {
+      RIGHT_SCRATCH.set(1, 0, 0);
+    } else {
+      RIGHT_SCRATCH.normalize();
+    }
+    CAM_UP.crossVectors(RIGHT_SCRATCH, forward).normalize();
+    CAM_BACK.copy(forward).negate();
+    BASIS.makeBasis(RIGHT_SCRATCH, CAM_UP, CAM_BACK);
+    this.camera.quaternion.setFromRotationMatrix(BASIS);
+    this.camera.up.copy(WORLD_UP);
+  }
+
+  private applyViewOrientation(): void {
+    this.pitch = THREE.MathUtils.clamp(this.pitch, c.pitchMin, c.pitchMax);
+    const viewPitch = THREE.MathUtils.clamp(
+      this.pitch + this.recoilPitchKick,
+      c.pitchMin,
+      c.pitchMax,
+    );
+    this.orientAlong(this.viewForward(viewPitch, FORWARD_SCRATCH));
   }
 
   update(dt: number, player: Player): void {
@@ -214,10 +249,20 @@ export class FollowCamera {
 
     const recoilDecay = config.repulsor.recoil.cameraDecay;
     this.recoilPitchKick *= Math.exp(-recoilDecay * dt);
-    const pitch = this.pitch + this.recoilPitchKick;
+    this.pitch = THREE.MathUtils.clamp(this.pitch, c.pitchMin, c.pitchMax);
+    const pitch = THREE.MathUtils.clamp(
+      this.pitch + this.recoilPitchKick,
+      c.pitchMin,
+      c.pitchMax,
+    );
 
     const forward = this.viewForward(pitch, FORWARD_SCRATCH);
-    const right = this.viewRight(forward, RIGHT_SCRATCH);
+    const right = RIGHT_SCRATCH.crossVectors(forward, WORLD_UP);
+    if (right.lengthSq() < 1e-8) {
+      right.set(1, 0, 0);
+    } else {
+      right.normalize();
+    }
 
     const pivot = this.pivotScratch.set(
       playerPos.x,
@@ -231,108 +276,119 @@ export class FollowCamera {
       .addScaledVector(WORLD_UP, c.cameraRise)
       .addScaledVector(forward, -dist);
 
-    const solved = this.resolveArmCollision(pivot, idealPos, player);
-    this.followPosScratch.copy(solved);
+    const armDir = this.armDirScratch.subVectors(idealPos, pivot);
+    const idealLen = armDir.length();
+    if (idealLen > 0.05) {
+      armDir.multiplyScalar(1 / idealLen);
+    } else {
+      armDir.set(0, 0, 1);
+    }
 
-    this.followLookScratch
-      .copy(pivot)
-      .addScaledVector(forward, c.lookAhead);
+    let allowed = this.clearArmLength(pivot, armDir, idealLen, player);
+    if (allowed < c.minArmLength) {
+      this.elevatedPivot.set(pivot.x, pivot.y + c.obstructionLift, pivot.z);
+      const liftedDir = this.followLookScratch
+        .set(armDir.x, Math.max(0.15, armDir.y + 0.45), armDir.z)
+        .normalize();
+      const lifted = this.clearArmLength(
+        this.elevatedPivot,
+        liftedDir,
+        idealLen,
+        player,
+      );
+      if (lifted > allowed) {
+        pivot.copy(this.elevatedPivot);
+        armDir.copy(liftedDir);
+        allowed = lifted;
+      }
+    }
 
     const pullLerp = 1 - Math.exp(-c.armPullInDamping * dt);
     const pushLerp = 1 - Math.exp(-c.armPushOutDamping * dt);
-    const solvedArm = pivot.distanceTo(solved);
-    if (solvedArm < this.currentArmLength) {
-      this.currentArmLength += (solvedArm - this.currentArmLength) * pullLerp;
+    if (allowed < this.currentArmLength) {
+      this.currentArmLength += (allowed - this.currentArmLength) * Math.max(pullLerp, dt > 0 ? 1 : 0);
+      if (this.currentArmLength < allowed) this.currentArmLength = allowed;
+      // Pull in immediately so a yaw swing cannot leave the camera inside a wall.
+      this.currentArmLength = allowed;
     } else {
-      this.currentArmLength += (solvedArm - this.currentArmLength) * pushLerp;
+      this.currentArmLength += (allowed - this.currentArmLength) * pushLerp;
     }
+    this.currentArmLength = Math.min(this.currentArmLength, allowed);
 
-    const posLerp = 1 - Math.exp(-c.positionDamping * dt);
-    const lookLerp = 1 - Math.exp(-c.lookDamping * dt);
+    this.followPosScratch.copy(pivot).addScaledVector(armDir, this.currentArmLength);
+    this.followLookScratch.copy(pivot).addScaledVector(forward, c.lookAhead);
 
     if (!this.initialized) {
       this.currentPos.copy(this.followPosScratch);
-      this.currentLook.copy(this.followLookScratch);
       this.initialized = true;
-    } else {
-      this.currentPos.lerp(this.followPosScratch, posLerp);
-      this.currentLook.lerp(this.followLookScratch, lookLerp);
-    }
-
-    if (this.introBlend < 1) {
+    } else if (this.introBlend < 1) {
       const intro = c.intro;
       this.introEye.set(intro.wideEye.x, intro.wideEye.y, intro.wideEye.z);
       this.introLook.set(intro.wideLookAt.x, intro.wideLookAt.y, intro.wideLookAt.z);
       const ease = this.introBlend * this.introBlend * (3 - 2 * this.introBlend);
-      this.currentPos.lerpVectors(this.introEye, this.followPosScratch, ease);
-      this.currentLook.lerpVectors(this.introLook, this.followLookScratch, ease);
+      this.blendedPos.lerpVectors(this.introEye, this.followPosScratch, ease);
+      const introDir = this.armDirScratch.subVectors(this.blendedPos, pivot);
+      const introLen = introDir.length();
+      if (introLen > 0.05) {
+        introDir.multiplyScalar(1 / introLen);
+        const introAllowed = this.clearArmLength(pivot, introDir, introLen, player);
+        this.currentPos.copy(pivot).addScaledVector(introDir, Math.min(introLen, introAllowed));
+      } else {
+        this.currentPos.copy(this.blendedPos);
+      }
+      this.followLookScratch.lerpVectors(this.introLook, this.followLookScratch, ease);
+    } else {
+      this.currentPos.copy(this.followPosScratch);
     }
 
     this.camera.position.copy(this.currentPos).add(this.shakeOffset);
-    this.camera.up.copy(WORLD_UP);
-    this.camera.lookAt(this.currentLook);
-    this.targetLook.copy(this.currentLook);
-  }
-
-  private resolveArmCollision(
-    pivot: THREE.Vector3,
-    idealPos: THREE.Vector3,
-    player: Player,
-  ): THREE.Vector3 {
-    const out = new THREE.Vector3();
-    const armDir = this.armDirScratch.subVectors(idealPos, pivot);
-    const idealLen = armDir.length();
-    if (idealLen < 0.05) {
-      return out.copy(idealPos);
-    }
-    armDir.divideScalar(idealLen);
-
-    let usePivot = pivot;
-    let useDir = armDir;
-    let allowedLen = idealLen;
-
-    const hitLen = this.castStaticArm(usePivot, useDir, idealLen, player);
-    if (hitLen !== null) {
-      allowedLen = hitLen - c.collisionMargin;
-    }
-
-    if (allowedLen < c.minArmLength) {
-      usePivot = this.pivotScratch.set(
-        pivot.x,
-        pivot.y + c.obstructionLift,
-        pivot.z,
-      );
-      useDir = this.armDirScratch
-        .set(armDir.x, Math.max(0.15, armDir.y + 0.45), armDir.z)
-        .normalize();
-      const hitElevated = this.castStaticArm(usePivot, useDir, idealLen, player);
-      allowedLen = Math.max(
-        c.minArmLength,
-        hitElevated !== null ? hitElevated - c.collisionMargin : idealLen,
-      );
+    if (this.introBlend < 1) {
+      FORWARD_SCRATCH.subVectors(this.followLookScratch, this.camera.position);
+      if (FORWARD_SCRATCH.lengthSq() > 1e-6) {
+        this.orientAlong(FORWARD_SCRATCH.normalize());
+      } else {
+        this.applyViewOrientation();
+      }
     } else {
-      allowedLen = Math.max(c.minArmLength, allowedLen);
+      this.applyViewOrientation();
     }
-
-    allowedLen = Math.min(c.maxArmLength, allowedLen);
-    return out.copy(usePivot).addScaledVector(useDir, allowedLen);
+    this.camera.updateMatrixWorld(true);
   }
 
-  private castStaticArm(
+  /**
+   * Farthest the arm sphere may travel before static geometry.
+   * Never returns a length past the contact (no min-length push-through).
+   */
+  private clearArmLength(
+    from: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number,
+    player: Player,
+  ): number {
+    const hitLen = this.castStaticSphere(from, dir, maxDist, player);
+    if (hitLen === null) return maxDist;
+    return Math.max(0.45, hitLen - c.collisionMargin);
+  }
+
+  private castStaticSphere(
     from: THREE.Vector3,
     dir: THREE.Vector3,
     maxDist: number,
     player: Player,
   ): number | null {
-    if (!this.physics) return null;
-    const ray = new RAPIER.Ray(
-      { x: from.x, y: from.y, z: from.z },
-      { x: dir.x, y: dir.y, z: dir.z },
-    );
+    if (!this.physics || maxDist < 0.02) return null;
+    const origin = this.armRay.origin;
+    origin.x = from.x;
+    origin.y = from.y;
+    origin.z = from.z;
     const playerHandle = this.playerColliderHandle ?? player.collider.handle;
-    const hit = this.physics.world.castRay(
-      ray,
-      maxDist,
+    const hit = this.physics.world.castShape(
+      origin,
+      IDENT_ROT,
+      { x: dir.x * maxDist, y: dir.y * maxDist, z: dir.z * maxDist },
+      this.armBall,
+      0,
+      1,
       true,
       undefined,
       undefined,
@@ -345,6 +401,7 @@ export class FollowCamera {
         return (membership & CAMERA_ARM_FILTER_MASK) !== 0;
       },
     );
-    return hit ? hit.timeOfImpact : null;
+    if (!hit) return null;
+    return hit.time_of_impact * maxDist;
   }
 }

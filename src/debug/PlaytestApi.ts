@@ -41,6 +41,10 @@ export interface SkyforgePlaytestSnapshot {
   combatGraceActive: boolean;
   glowSpriteTransparent: boolean;
   glowSpriteHasMap: boolean;
+  minFps: number;
+  maxFrameMs: number;
+  sampleSeconds: number;
+  minLivingDroneDistance: number;
 }
 
 export function installPlaytestApi(game: Game): void {
@@ -59,6 +63,10 @@ export function installPlaytestApi(game: Game): void {
   ];
   let fpsFrames = 0;
   let fpsAccum = 0;
+  let minFps = Infinity;
+  let maxFrameMs = 0;
+  let sampleSeconds = 0;
+  let minLivingDroneDistance = Infinity;
 
   const api = {
     snapshot(): SkyforgePlaytestSnapshot {
@@ -231,6 +239,11 @@ export function installPlaytestApi(game: Game): void {
         combatGraceActive: game.drones.isCombatGraceActive(),
         glowSpriteTransparent: list[0]?.getGlowMaterialForTest().transparent ?? false,
         glowSpriteHasMap: list[0]?.getGlowMaterialForTest().map != null,
+        minFps: minFps === Infinity ? 0 : minFps,
+        maxFrameMs,
+        sampleSeconds,
+        minLivingDroneDistance:
+          minLivingDroneDistance === Infinity ? 999 : minLivingDroneDistance,
       };
     },
 
@@ -482,10 +495,26 @@ export function installPlaytestApi(game: Game): void {
     tickFrame(dt: number): void {
       fpsFrames += 1;
       fpsAccum += dt;
+      sampleSeconds += dt;
+      if (fpsFrames > 20 && dt > 0) {
+        minFps = Math.min(minFps, 1 / dt);
+        maxFrameMs = Math.max(maxFrameMs, dt * 1000);
+      }
+      const playerPos = game.player.renderPosition;
+      for (const drone of game.drones.dronesList()) {
+        if (!drone.isAlive()) continue;
+        const dx = drone.physicsPosition.x - playerPos.x;
+        const dy = drone.physicsPosition.y - playerPos.y;
+        const dz = drone.physicsPosition.z - playerPos.z;
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist < minLivingDroneDistance) minLivingDroneDistance = dist;
+      }
     },
     resetFps(): void {
       fpsFrames = 0;
       fpsAccum = 0;
+      minFps = Infinity;
+      maxFrameMs = 0;
     },
   };
 

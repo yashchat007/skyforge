@@ -66,6 +66,7 @@ export class DroneBrain {
     this.selfColliderHandles = new Set(selfColliders.map((c) => c.handle));
     this.driftSeed = spawnIndex * 1.73 + 0.4;
     this.patrolIndex = spawnIndex % d.patrolWaypoints.length;
+    this.losRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
   }
 
   getChargeProgress(): number {
@@ -212,9 +213,16 @@ export class DroneBrain {
     const horizontal = this.steeringScratch.horizontal.set(0, 0, 0);
     let hoverAltitude = selfPos.y;
 
+    const flat = this.flatScratch.set(
+      selfPos.x - playerPos.x,
+      0,
+      selfPos.z - playerPos.z,
+    );
+    const horizDist = Math.hypot(flat.x, flat.z);
+
     if (this.state === DroneState.PATROL) {
       const wp = d.patrolWaypoints[this.patrolIndex]!;
-      const target = new THREE.Vector3(wp.x, wp.y, wp.z);
+      const target = this.targetScratch.set(wp.x, wp.y, wp.z);
       if (selfPos.distanceTo(target) < 4) {
         this.patrolIndex = (this.patrolIndex + 1) % d.patrolWaypoints.length;
       }
@@ -224,53 +232,67 @@ export class DroneBrain {
         horizontal.normalize().multiplyScalar(d.patrolThrust);
       }
       hoverAltitude = target.y;
-    } else if (this.state === DroneState.CHASE) {
-      horizontal.subVectors(playerPos, selfPos);
-      horizontal.y = 0;
-      if (horizontal.lengthSq() > 0.01) {
-        horizontal.normalize().multiplyScalar(d.chaseThrust);
+    } else if (
+      this.state === DroneState.CHASE ||
+      this.state === DroneState.ATTACK
+    ) {
+      if (this.state === DroneState.ATTACK) {
+        this.orbitAngle += d.orbitSpeed * dt;
       }
-      hoverAltitude = playerPos.y + 1.5;
-    } else if (this.state === DroneState.ATTACK) {
-      this.orbitAngle += d.orbitSpeed * dt;
-      const toPlayerFlat = new THREE.Vector3(
-        playerPos.x - selfPos.x,
+      let desired = (d.attackRangeMin + d.attackRangeMax) * 0.5;
+      if (horizDist > d.attackRangeMax) {
+        desired = d.attackRangeMax;
+      } else if (horizDist < d.attackRangeMin) {
+        desired = d.attackRangeMin;
+      } else if (this.state === DroneState.ATTACK) {
+        desired = horizDist;
+      }
+      const base = horizDist > 0.05 ? Math.atan2(flat.x, flat.z) : this.driftSeed;
+      const orbit =
+        this.state === DroneState.ATTACK
+          ? Math.sin(this.orbitAngle + this.driftSeed) * 0.45
+          : Math.sin(this.driftSeed) * 0.2;
+      const ang = base + orbit;
+      const target = this.targetScratch.set(
+        playerPos.x + Math.sin(ang) * desired,
         0,
-        playerPos.z - selfPos.z,
+        playerPos.z + Math.cos(ang) * desired,
       );
-      const horizDist = toPlayerFlat.length();
-      const bandR = THREE.MathUtils.clamp(
-        horizDist,
-        d.attackRangeMin,
-        d.attackRangeMax,
-      );
-      const orbit = new THREE.Vector3(
-        playerPos.x + Math.cos(this.orbitAngle + this.driftSeed) * bandR,
-        playerPos.y + 1.2,
-        playerPos.z + Math.sin(this.orbitAngle + this.driftSeed) * bandR,
-      );
-      horizontal.subVectors(orbit, selfPos);
-      horizontal.y = 0;
-      if (horizontal.lengthSq() > 0.01) {
-        horizontal.normalize().multiplyScalar(d.horizontalThrust);
+      horizontal.set(target.x - selfPos.x, 0, target.z - selfPos.z);
+      const thrust =
+        this.state === DroneState.ATTACK ? d.horizontalThrust : d.chaseThrust;
+      if (horizDist < d.minPlayerDistance && horizDist > 0.05) {
+        horizontal.copy(flat).multiplyScalar(thrust / horizDist);
+      } else if (horizontal.lengthSq() > 0.01) {
+        horizontal.normalize().multiplyScalar(thrust);
       }
-      const yErr = selfPos.y - playerPos.y;
-      hoverAltitude = THREE.MathUtils.clamp(
-        playerPos.y + Math.sign(yErr) * Math.min(Math.abs(yErr), 2.5),
-        playerPos.y - d.attackAltitudeBand,
-        playerPos.y + d.attackAltitudeBand,
-      );
+      if (this.state === DroneState.CHASE) {
+        hoverAltitude = playerPos.y + 1.5;
+      } else {
+        const yErr = selfPos.y - playerPos.y;
+        hoverAltitude = THREE.MathUtils.clamp(
+          playerPos.y + Math.sign(yErr) * Math.min(Math.abs(yErr), 2.5),
+          playerPos.y - d.attackAltitudeBand,
+          playerPos.y + d.attackAltitudeBand,
+        );
+      }
+    }
+
+    if (horizDist < d.minPlayerDistance && horizDist > 0.05) {
+      horizontal.addScaledVector(flat, d.chaseThrust / horizDist);
     }
 
     for (const peer of peers) {
       const peerPos = peer.physicsPosition;
-      if (peerPos.distanceToSquared(selfPos) < 0.01) continue;
-      const away = new THREE.Vector3().subVectors(selfPos, peerPos);
-      away.y = 0;
-      const dist = away.length();
-      if (dist < d.separationRadius && dist > 0.001) {
-        away.multiplyScalar(d.separationForce / (dist * dist));
-        horizontal.add(away);
+      this.peerAway.set(selfPos.x - peerPos.x, 0, selfPos.z - peerPos.z);
+      const distSq = this.peerAway.lengthSq();
+      if (distSq < 0.01) continue;
+      const dist = Math.sqrt(distSq);
+      if (dist < d.separationRadius) {
+        const gain =
+          dist < d.separationMin ? d.separationForce * 6 : d.separationForce;
+        this.peerAway.multiplyScalar(gain / (dist * dist));
+        horizontal.add(this.peerAway);
       }
     }
 
@@ -292,12 +314,19 @@ export class DroneBrain {
     new THREE.Vector3(0, 0, -1),
   ];
   private readonly wishProbe = new THREE.Vector3();
+  private readonly flatScratch = new THREE.Vector3();
+  private readonly targetScratch = new THREE.Vector3();
+  private readonly peerAway = new THREE.Vector3();
+  private readonly avoidOut = new THREE.Vector3();
+  private readonly losDelta = new THREE.Vector3();
+  private readonly losRay: RAPIER.Ray;
+  private readonly shotPoint = new THREE.Vector3();
 
   private obstacleAvoidance(
     pos: THREE.Vector3,
     wish: THREE.Vector3,
   ): THREE.Vector3 {
-    const out = new THREE.Vector3();
+    const out = this.avoidOut.set(0, 0, 0);
     for (const dir of this.probeDirs) {
       this.castAvoidanceRay(pos, dir, out);
     }
@@ -315,12 +344,16 @@ export class DroneBrain {
     dir: THREE.Vector3,
     out: THREE.Vector3,
   ): void {
-    const ray = new RAPIER.Ray(
-      { x: pos.x, y: pos.y, z: pos.z },
-      { x: dir.x, y: dir.y * 0.25, z: dir.z },
-    );
+    const origin = this.losRay.origin;
+    const rayDir = this.losRay.dir;
+    origin.x = pos.x;
+    origin.y = pos.y;
+    origin.z = pos.z;
+    rayDir.x = dir.x;
+    rayDir.y = dir.y * 0.25;
+    rayDir.z = dir.z;
     const hit = this.physics.world.castRay(
-      ray,
+      this.losRay,
       d.avoidanceProbeDistance,
       true,
       undefined,
@@ -344,18 +377,20 @@ export class DroneBrain {
     to: THREE.Vector3,
     playerCollider: RAPIER.Collider,
   ): boolean {
-    const delta = new THREE.Vector3().subVectors(to, from);
-    const dist = delta.length();
+    this.losDelta.subVectors(to, from);
+    const dist = this.losDelta.length();
     if (dist < 0.1) return true;
-    delta.divideScalar(dist);
-    const origin = from.clone();
-    origin.y += 0.2;
-    const ray = new RAPIER.Ray(
-      { x: origin.x, y: origin.y, z: origin.z },
-      { x: delta.x, y: delta.y, z: delta.z },
-    );
+    this.losDelta.multiplyScalar(1 / dist);
+    const origin = this.losRay.origin;
+    const rayDir = this.losRay.dir;
+    origin.x = from.x;
+    origin.y = from.y + 0.2;
+    origin.z = from.z;
+    rayDir.x = this.losDelta.x;
+    rayDir.y = this.losDelta.y;
+    rayDir.z = this.losDelta.z;
     const hit = this.physics.world.castRay(
-      ray,
+      this.losRay,
       dist,
       true,
       undefined,
@@ -372,11 +407,14 @@ export class DroneBrain {
     !this.selfColliderHandles.has(collider.handle);
 
   private buildShot(selfPos: THREE.Vector3, player: Player): DroneFireRequest {
-    const origin = selfPos.clone();
-    origin.y += 0.15;
+    const origin = this.fireScratch.aimOrigin.set(
+      selfPos.x,
+      selfPos.y + 0.15,
+      selfPos.z,
+    );
     const leadTime =
       selfPos.distanceTo(player.renderPosition) / d.projectileSpeed;
-    const aimPoint = player.renderPosition.clone().addScaledVector(
+    const aimPoint = this.shotPoint.copy(player.renderPosition).addScaledVector(
       player.velocity,
       leadTime * d.projectileLeadFactor,
     );
@@ -387,11 +425,8 @@ export class DroneBrain {
     aimPoint.x += (Math.random() - 0.5) * inaccuracy * leadTime * 8;
     aimPoint.y += (Math.random() - 0.5) * inaccuracy * leadTime * 4;
     aimPoint.z += (Math.random() - 0.5) * inaccuracy * leadTime * 8;
-    const dir = aimPoint.sub(origin).normalize();
-    return {
-      shouldFire: true,
-      aimOrigin: origin,
-      aimDirection: dir,
-    };
+    this.fireScratch.aimDirection.subVectors(aimPoint, origin).normalize();
+    this.fireScratch.shouldFire = true;
+    return this.fireScratch;
   }
 }

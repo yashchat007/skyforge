@@ -34,31 +34,38 @@ export class Crosshair {
       'position:absolute',
       'left:50%',
       'top:50%',
-      'width:28px',
-      'height:28px',
-      'border:3px solid #ffee66',
-      'border-radius:50%',
-      'transform:translate(-50%,-50%) scale(0.5)',
+      'width:0',
+      'height:0',
       'opacity:0',
       'pointer-events:none',
-      'box-sizing:border-box',
     ].join(';');
+    const bar = (rot: number): string =>
+      [
+        'position:absolute',
+        'left:50%',
+        'top:50%',
+        'width:28px',
+        'height:4px',
+        `background:#ffe14a`,
+        `transform:translate(-50%,-50%) rotate(${rot}deg)`,
+        'box-shadow:0 0 0 2px #241800, 0 0 10px 2px #fff6b0',
+        'border-radius:1px',
+      ].join(';');
+    hitMark.innerHTML = `<div style="${bar(45)}"></div><div style="${bar(-45)}"></div>`;
     el.appendChild(hitMark);
     this.hitMark = hitMark;
   }
 
   pulseHit(): void {
-    this.hitTime = 0.15;
+    this.hitTime = 0.2;
     this.hitMark.style.opacity = '1';
-    this.hitMark.style.transform = 'translate(-50%,-50%) scale(1.1)';
   }
 
   update(dt: number): void {
     if (this.hitTime <= 0) return;
     this.hitTime -= dt;
-    const t = 1 - this.hitTime / 0.15;
-    this.hitMark.style.opacity = String(Math.max(0, 1 - t));
-    this.hitMark.style.transform = `translate(-50%,-50%) scale(${1 + t * 0.35})`;
+    const t = 1 - this.hitTime / 0.2;
+    this.hitMark.style.opacity = String(Math.max(0, 1 - t * t));
   }
 
   setVisible(visible: boolean): void {
