@@ -7,6 +7,7 @@ import type { HitListener } from '../combat/HitRegistry';
 import type { ProjectileHit } from '../combat/Projectile';
 import { DroneBrain, DroneState } from '../ai/DroneBrain';
 import { ChunkDebris, spawnChunkBurst } from '../fx/ChunkDebris';
+import { getRadialGlowTexture } from '../fx/radialGlowTexture';
 import type { Events } from '../core/Events';
 import type { Physics } from '../physics/Physics';
 import type { Player } from './Player';
@@ -28,6 +29,8 @@ export class Drone implements HitListener {
 
   private readonly mesh: THREE.Mesh;
   private readonly emitter: THREE.Mesh;
+  private readonly glowSprite: THREE.Sprite;
+  private readonly glowMaterial: THREE.SpriteMaterial;
   private readonly accentStrip: THREE.Mesh;
   private readonly health: Health;
   private readonly controller: RAPIER.KinematicCharacterController;
@@ -109,22 +112,25 @@ export class Drone implements HitListener {
     this.accentStrip.position.set(0, 0.16, 0.34);
     const eyeLight = new THREE.PointLight(d.accentColor, 2.4, 22);
     eyeLight.position.set(0, 0.05, 0.42);
-    const glowMat = new THREE.SpriteMaterial({
+    const glowTex = getRadialGlowTexture();
+    this.glowMaterial = new THREE.SpriteMaterial({
+      map: glowTex,
       color: d.accentColor,
       transparent: true,
-      opacity: 0.5,
+      opacity: 0.72,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
+      depthTest: true,
     });
-    const glowSprite = new THREE.Sprite(glowMat);
-    glowSprite.scale.set(2.6, 2.6, 1);
-    glowSprite.position.set(0, 0.04, 0.15);
+    this.glowSprite = new THREE.Sprite(this.glowMaterial);
+    this.glowSprite.scale.set(1.2, 1.2, 1);
+    this.glowSprite.position.set(0, 0.04, 0.15);
     (this.emitter.material as THREE.MeshStandardMaterial).emissiveIntensity = 4;
     this.group.add(
       bodyMesh,
       wingL,
       wingR,
-      glowSprite,
+      this.glowSprite,
       this.emitter,
       this.accentStrip,
       eyeLight,
@@ -190,6 +196,14 @@ export class Drone implements HitListener {
     this.aggroEnabled = enabled;
   }
 
+  isAggroEnabled(): boolean {
+    return this.aggroEnabled;
+  }
+
+  getGlowMaterialForTest(): THREE.SpriteMaterial {
+    return this.glowMaterial;
+  }
+
   /** Exclude other drones' hit spheres from character movement (not from weapon rays). */
   setMovementExclusions(extraHandles: readonly number[]): void {
     this.movementExclusionHandles.clear();
@@ -202,19 +216,6 @@ export class Drone implements HitListener {
 
   getHpForTest(): number {
     return this.health.hp;
-  }
-
-  /** Playtest harness only: reliable repulsor damage without ballistics. */
-  applyPlaytestRepulsorDamage(direction = new THREE.Vector3(0, 0, -1)): void {
-    if (!this.isAlive()) return;
-    this.onProjectileHit({
-      collider: this.hitCollider,
-      point: this.physicsPosition.clone(),
-      normal: direction.clone().negate(),
-      direction,
-      impulse: config.repulsor.crateImpulse,
-      faction: 'player',
-    });
   }
 
   shouldSimulate(): boolean {
@@ -250,6 +251,7 @@ export class Drone implements HitListener {
     dt: number,
     player: Player,
     hasAttackToken: boolean,
+    allowCombatEngage: boolean,
     allowFire: boolean,
     peers: ReadonlyArray<Drone>,
     onFire: (origin: THREE.Vector3, dir: THREE.Vector3) => void,
@@ -277,6 +279,7 @@ export class Drone implements HitListener {
       hasAttackToken,
       peers,
       this.aggroEnabled,
+      allowCombatEngage,
       allowFire,
     );
 
@@ -301,8 +304,12 @@ export class Drone implements HitListener {
   updateVisual(dt: number): void {
     const charge = this.brain.getChargeProgress();
     const em = this.emitter.material as THREE.MeshStandardMaterial;
-    em.emissive.setRGB(0.85 + charge * 0.15, 0.05, 0.08);
-    em.emissiveIntensity = 1.6 + charge * 2.4;
+    const chargeBoost = charge * charge;
+    em.emissive.setRGB(1, chargeBoost * 0.12, chargeBoost * 0.1);
+    em.emissiveIntensity = 2.2 + chargeBoost * 6;
+    this.glowMaterial.opacity = 0.45 + chargeBoost * 0.55;
+    const glowScale = 1.15 + chargeBoost * 0.35;
+    this.glowSprite.scale.set(glowScale, glowScale, 1);
 
     if (this.flashTimer > 0) {
       this.flashTimer -= dt;

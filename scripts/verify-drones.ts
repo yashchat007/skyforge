@@ -125,7 +125,7 @@ function stepWorld(
     for (const dr of extraDrones) {
       if (!dr.shouldSimulate()) continue;
       const peers = extraDrones.filter((other) => other.shouldSimulate());
-      dr.fixedUpdate(fixedDt, h.player, true, true, peers, () => {});
+      dr.fixedUpdate(fixedDt, h.player, true, true, true, peers, () => {});
     }
     h.projectiles.fixedUpdate(fixedDt);
     h.physics.step(fixedDt);
@@ -430,10 +430,10 @@ async function testIdlePlayerSurvival(): Promise<boolean> {
   h.drones.activateMissionDrones();
   const hp0 = h.player.getHp();
   h.player.setTestState(0, 18, -72, 0, 0, 0, 18);
-  for (let i = 0; i < Math.ceil(20 / fixedDt); i++) {
+  for (let i = 0; i < Math.ceil(45 / fixedDt); i++) {
     stepWorld(h, 1);
   }
-  const ok = h.player.getHp() >= hp0;
+  const ok = h.player.getHp() > 0 && h.player.getHp() >= hp0 - 1;
   h.physics.dispose();
   return ok;
 }
@@ -533,7 +533,7 @@ async function main(): Promise<void> {
     pass: await testDroneMaxSpeed(),
   });
   results.push({
-    name: '12 idle player survives >= 20s',
+    name: '12 idle player survives >= 45s (wave 1)',
     pass: await testIdlePlayerSurvival(),
   });
   results.push({

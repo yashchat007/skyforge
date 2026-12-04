@@ -9,6 +9,10 @@ interface SkyforgePlaytestWindow {
     movementX: number;
     movementY: number;
   } | null;
+  getAimCorrectionTowardDrone(index: number): {
+    movementX: number;
+    movementY: number;
+  } | null;
   getClosestDroneAim(): {
     index: number;
     x: number;

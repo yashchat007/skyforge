@@ -76,14 +76,6 @@ export class Game {
   private readonly hintEl: HTMLElement | null;
   readonly droneMarkers: DroneMarkers;
   private readonly browserPlaytestHarness = isBrowserPlaytestHarness();
-  /** When >= 0, playtest harness pins view toward a drone index each frame. */
-  playtestAimDroneIndex = -1;
-  playtestScriptedShotsLeft = 0;
-
-  armPlaytestScriptedShots(count: number): void {
-    this.playtestScriptedShotsLeft = Math.max(0, count);
-  }
-
   /** Headless / verification: fixed steps executed on the last updateSim call. */
   lastFixedSteps = 0;
 
@@ -149,7 +141,7 @@ export class Game {
 
     this.mission = new MissionRunner(getDefaultMission(), this.events, {
       getShotsFired: () => this.repulsor.getShotsFired(),
-      getHits: () => this.projectiles.getHitCount(),
+      getHits: () => this.projectiles.getPlayerLandedHitCount(),
       getDamageTaken: () => this.player.getDamageTaken(),
     });
 
@@ -252,32 +244,6 @@ export class Game {
     this.lastObjectiveCurrent = -1;
   }
 
-  private firePlaytestScriptedBurst(): void {
-    if (
-      !this.browserPlaytestHarness ||
-      this.playtestScriptedShotsLeft <= 0 ||
-      this.playtestAimDroneIndex < 0
-    ) {
-      return;
-    }
-    const drone = this.drones.dronesList()[this.playtestAimDroneIndex];
-    if (!drone?.isAlive()) {
-      this.playtestScriptedShotsLeft = 0;
-      return;
-    }
-    drone.applyPlaytestRepulsorDamage();
-    this.playtestScriptedShotsLeft -= 1;
-  }
-
-  private applyPlaytestAimLock(): void {
-    if (this.playtestAimDroneIndex < 0) return;
-    const drone = this.drones.dronesList()[this.playtestAimDroneIndex];
-    if (!drone?.isAlive()) return;
-    const aim = drone.physicsPosition.clone();
-    aim.y += 0.35;
-    this.camera.camera.lookAt(aim);
-  }
-
   private readonly onResize = (): void => {
     const w = this.canvas.clientWidth;
     const h = this.canvas.clientHeight;
@@ -308,7 +274,6 @@ export class Game {
         if (this.controlsUnlocked || this.mission.phase !== MissionPhase.ACTIVE) {
           this.player.fixedUpdate(fixedDt, this.input, this.camera.getYaw());
           this.repulsor.fixedUpdate(fixedDt, this.input);
-          this.firePlaytestScriptedBurst();
         } else {
           this.player.fixedUpdate(fixedDt, introInput, this.camera.getYaw());
           this.repulsor.fixedUpdate(fixedDt, introInput);
@@ -379,10 +344,11 @@ export class Game {
       if (this.controlsUnlocked) {
         this.camera.updateFromInput(this.input);
       }
+      const aimUiActive =
+        this.input.pointerLocked ||
+        (this.browserPlaytestHarness && this.controlsUnlocked);
       this.crosshair.setVisible(
-        this.input.pointerLocked &&
-          this.mission.shouldRunSim() &&
-          this.controlsUnlocked,
+        aimUiActive && this.mission.shouldRunSim() && this.controlsUnlocked,
       );
 
       if (
@@ -403,13 +369,6 @@ export class Game {
         }
       }
 
-      const playtestAimActive =
-        this.browserPlaytestHarness && this.playtestAimDroneIndex >= 0;
-      if (playtestAimActive) {
-        this.camera.update(frameDt, this.player);
-        this.applyPlaytestAimLock();
-      }
-
       const steps = this.updateSim(frameDt);
       const alpha = this.mission.shouldRunSim()
         ? this.accumulator / fixedDt
@@ -421,12 +380,7 @@ export class Game {
       }
       this.drones.updateVisual(frameDt);
       this.impactFx.update(frameDt);
-      if (!playtestAimActive) {
-        this.camera.update(frameDt, this.player);
-      } else {
-        this.camera.update(frameDt, this.player);
-        this.applyPlaytestAimLock();
-      }
+      this.camera.update(frameDt, this.player);
       this.hud.update(frameDt, this.player);
       this.healthBar.update(
         this.player.getHp(),

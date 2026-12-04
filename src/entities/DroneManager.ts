@@ -4,18 +4,19 @@ import type { Events } from '../core/Events';
 import type { ColliderFactionMap } from '../combat/ColliderFaction';
 import type { HitRegistry } from '../combat/HitRegistry';
 import type { ProjectilePool } from '../combat/Projectile';
-import { DroneState } from '../ai/DroneBrain';
 import { Drone } from './Drone';
 import type { Physics } from '../physics/Physics';
 import type { Player } from './Player';
 
 const d = config.drone;
+const playerStart = config.player.startPosition;
 
 export class DroneManager {
   private readonly drones: Drone[] = [];
   private readonly attackTokens = new Set<Drone>();
   private readonly aliveScratch: Drone[] = [];
   private readonly hitHandleScratch: number[] = [];
+  private readonly tokenScratch: { drone: Drone; dist: number }[] = [];
   private readonly projectiles: ProjectilePool;
   private readonly scene: THREE.Scene;
   private readonly physics: Physics;
@@ -65,6 +66,34 @@ export class DroneManager {
     this.simActive = true;
   }
 
+  private missionSpawnPosition(
+    index: number,
+    total: number,
+  ): { x: number; y: number; z: number } {
+    const base = d.spawns[index % d.spawns.length]!;
+    const angle =
+      Math.atan2(base.x - playerStart.x, base.z - playerStart.z) +
+      index * 0.22;
+    const radius = 40 + (index % 4) * 5;
+    const y = base.y;
+    const x = playerStart.x + Math.sin(angle) * radius;
+    const z = playerStart.z + Math.cos(angle) * radius;
+    const dist = Math.hypot(x - playerStart.x, z - playerStart.z);
+    if (dist < 40 || dist > 55) {
+      const clampR = THREE.MathUtils.clamp(dist, 40, 55);
+      const sx = x - playerStart.x;
+      const sz = z - playerStart.z;
+      const inv = 1 / (dist || 1);
+      return {
+        x: playerStart.x + sx * inv * clampR,
+        y,
+        z: playerStart.z + sz * inv * clampR,
+      };
+    }
+    void total;
+    return { x, y, z };
+  }
+
   spawnForMission(
     count: number,
     spawnOverrides?: ReadonlyArray<{ x: number; y: number; z: number }>,
@@ -76,7 +105,7 @@ export class DroneManager {
     this.simActive = false;
     for (let i = 0; i < count; i++) {
       const spawn =
-        spawnOverrides?.[i] ?? d.spawns[i % d.spawns.length]!;
+        spawnOverrides?.[i] ?? this.missionSpawnPosition(i, count);
       const drone = new Drone(
         this.physics,
         this.scene,
@@ -98,6 +127,10 @@ export class DroneManager {
 
   isCombatGraceActive(): boolean {
     return this.missionElapsed < d.combatGraceSec;
+  }
+
+  getAttackTokenCount(): number {
+    return this.attackTokens.size;
   }
 
   isSimActive(): boolean {
@@ -135,26 +168,29 @@ export class DroneManager {
       drone.setMovementExclusions(this.hitHandleScratch);
     }
 
-    this.reconcileAttackTokens(this.aliveScratch);
+    const allowCombatEngage = !this.isCombatGraceActive();
+    const allowFire = allowCombatEngage;
+    this.reconcileAttackTokens(this.aliveScratch, player, allowCombatEngage);
 
-    const allowFire = !this.isCombatGraceActive();
     for (const drone of this.aliveScratch) {
       const hasToken = this.attackTokens.has(drone);
       drone.fixedUpdate(
         dt,
         player,
         hasToken,
+        allowCombatEngage,
         allowFire,
         this.aliveScratch,
         (origin, dir) => {
-        this.projectiles.spawnEnemy(
-          origin,
-          dir,
-          d.projectileSpeed,
-          drone.collider,
-          drone.body,
-        );
-      });
+          this.projectiles.spawnEnemy(
+            origin,
+            dir,
+            d.projectileSpeed,
+            drone.collider,
+            drone.body,
+          );
+        },
+      );
     }
   }
 
@@ -226,13 +262,29 @@ export class DroneManager {
     this.clearAll();
   }
 
-  private reconcileAttackTokens(alive: Drone[]): void {
+  private reconcileAttackTokens(
+    alive: Drone[],
+    player: Player,
+    allowCombatEngage: boolean,
+  ): void {
     this.attackTokens.clear();
-    const attackers = alive.filter(
-      (dr) => dr.getState() === DroneState.ATTACK,
-    );
-    for (let i = 0; i < attackers.length && i < d.maxAttackers; i++) {
-      this.attackTokens.add(attackers[i]!);
+    if (!allowCombatEngage) return;
+
+    this.tokenScratch.length = 0;
+    const playerPos = player.renderPosition;
+    for (const dr of alive) {
+      if (!dr.isAggroEnabled()) continue;
+      const dist = dr.physicsPosition.distanceTo(playerPos);
+      if (dist > d.attackRange) continue;
+      this.tokenScratch.push({ drone: dr, dist });
+    }
+    this.tokenScratch.sort((a, b) => a.dist - b.dist);
+    for (
+      let i = 0;
+      i < this.tokenScratch.length && i < d.maxAttackers;
+      i++
+    ) {
+      this.attackTokens.add(this.tokenScratch[i]!.drone);
     }
   }
 }

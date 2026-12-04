@@ -287,6 +287,12 @@ export class Player implements HitListener {
     if (!this.deathFallMode) return;
     this.velocity.y += gY * dt;
     this.integrateMotion(dt, () => {});
+    const t = this.body.translation();
+    const floorY = 0;
+    if (t.y < floorY) {
+      this.velocity.set(0, 0, 0);
+      this.body.setTranslation({ x: t.x, y: floorY, z: t.z }, true);
+    }
     this.syncFromBody();
   }
 
